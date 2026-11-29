@@ -13,7 +13,7 @@ LAUNCH_AUTH="$LAUNCH_DIR/auth"
 DEFAULT_SERVER="https://deng-rejoin.discloud.dev"
 launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="$(cat "$LAUNCH_DIR/server" 2>/dev/null)"; printf '%s' "${s%/}"; }
 PIDFILE="$BASE/agent.pid"
-AGENT_VERSION="2026.11.29-12"
+AGENT_VERSION="2026.11.29-13"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -234,6 +234,7 @@ probe_status(){
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=loading
+        elif [ "$w" = load ]; then [ $age -lt 600 ] && st=loading || st=stuck   # inside the game's loading screen
         elif [ "$w" = ok ] && [ $age -le 120 ]; then st=ingame
         elif [ "$w" = ok ]; then st=stuck; fi
       fi
