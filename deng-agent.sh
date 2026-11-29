@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-9"
-AGENT_LABEL="v1.0"
+AGENT_VERSION="2026.11.30-10"
+AGENT_LABEL="v1.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -218,7 +218,7 @@ set_num(){ # payload key CFGKEY min max
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
 probe_status(){
   load_apps; exec_map
-  local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of idl
+  local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
@@ -246,17 +246,17 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
   idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=900
   while read -r pkg r oom kb ps mt w _t x y _; do
     [ -n "$pkg" ] || continue
-    # no heartbeat file to go by: only a process that is cached in the background (900+), small (Roblox not loaded,
-    # under 250 MB) and not opened by DENG since the phone started counts as closed. A minimized clone stays running.
+    # A heartbeat written before this process started belongs to an older session (the clone was closed since): ignore it.
+    [[ "$mt" =~ ^[0-9]+$ && "$ps" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ps" ] && mt=- w=-
+    # No (current) heartbeat: a process cached in the background (900+) and small (Roblox not loaded, under 250 MB) is a
+    # closed clone that Android restarted on its own, unless DENG opened this very process (a minimised clone stays running).
     if [ "$r" = 1 ] && [ "$mt" = - ] && [[ "$oom" =~ ^[0-9]+$ && "$kb" =~ ^[0-9]+$ ]] && [ "$oom" -ge 900 ] && [ "$kb" -lt 256000 ]; then
-      of="${C616_CFG%/*}/opened/$pkg"; { [ -f "$of" ] && [ "$(stat -c %Y "$of" 2>/dev/null || echo 0)" -ge "$ui" ]; } || r=0
+      of="${C616_CFG%/*}/opened/$pkg"; ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
+      { [ "$ot" -ge "$ui" ] && { ! [[ "$ps" =~ ^[0-9]+$ ]] || [ "$ot" -ge $((ps-120)) ]; }; } || r=0
     fi
     [ "$r" = 1 ] && [[ "$mt" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ui" ] && r=0   # last sign of life is from before the reboot
-    # Arceus X: a heartbeat written before this clone was last opened belongs to an older session, ignore it
-    [ "${EXE[$pkg]:-}" = arceus ] && [[ "$mt" =~ ^[0-9]+$ && "$ps" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ps" ] && mt=- w=-
-    # The five states, same words as the website: ingame / idle / joining / dc / standby.
-    # With the heartbeat on, a Delta clone is "joining" until its heartbeat says it is in the game (no guessing).
-    # Arceus X clones share one folder, so they have no heartbeat yet; like the heartbeat being off, an open one counts as "ingame".
+    # The five states, same words as the website: ingame / idle / joining / dc / standby. No guessing: with the heartbeat
+    # on, an open clone is "joining" until its own heartbeat (Delta: in its folder; Arceus X: code616_hb_<user>.txt) confirms.
     if [ "$r" != 1 ]; then st=standby
     # no guessing: with the heartbeat on, an open clone (Delta or Arceus X) is "joining" until its own heartbeat says
     # it is in the game; only with the heartbeat turned off (no game signal at all) does an open clone count as "ingame"
