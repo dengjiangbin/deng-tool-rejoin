@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-3"
-AGENT_LABEL="v0.4"
+AGENT_VERSION="2026.11.30-4"
+AGENT_LABEL="v0.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -224,11 +224,23 @@ probe_status(){
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
   # per clone: running? Android's ranking of it (oom_score_adj: 0-200 shown on screen, 900+ cached in the background)
   # and its heartbeat file '<ok|dc> <time> [start]'
-  raw=$(root "for p in ${APPS[*]}; do f=/storage/emulated/0/Android/data/\$p/$HB_REL; r=0; o=-; k=-; i=\$(pidof \$p 2>/dev/null | cut -d' ' -f1); [ -n \"\$i\" ] && { r=1; o=\$(cat /proc/\$i/oom_score_adj 2>/dev/null || echo -); k=\$(sed -n 's/^VmRSS:[^0-9]*\\([0-9]*\\).*/\\1/p' /proc/\$i/status 2>/dev/null); }
-          if [ -f \$f ]; then echo \"\$p \$r \$o \${k:--} \$(stat -c %Y \$f) \$(head -c 60 \$f | tr -d '\n')\"; else echo \"\$p \$r \$o \${k:--} - -\"; fi; done" 2>/dev/null)
+  # Delta keeps the heartbeat inside each clone; Arceus X clones share one folder, so each writes code616_hb_<user>.txt there.
+  local rs one='' u
+  rs='one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
+  i=$(pidof $P 2>/dev/null | cut -d" " -f1)
+  [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null); s=$(stat -c %Y /proc/$i 2>/dev/null); }
+  if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 60 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
+'
+  for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}
+    if [ "${EXE[$pkg]:-}" = arceus ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$ARX_DIR' N=code616_hb_$u.txt; one
+"
+    else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
+"; fi
+  done
+  raw=$(root "$rs$one" 2>/dev/null)
   # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
   idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=900
-  while read -r pkg r oom kb mt w _t x y _; do
+  while read -r pkg r oom kb ps mt w _t x y _; do
     [ -n "$pkg" ] || continue
     # no heartbeat file to go by: only a process that is cached in the background (900+), small (Roblox not loaded,
     # under 250 MB) and not opened by DENG since the phone started counts as closed. A minimized clone stays running.
@@ -236,11 +248,18 @@ probe_status(){
       of="${C616_CFG%/*}/opened/$pkg"; { [ -f "$of" ] && [ "$(stat -c %Y "$of" 2>/dev/null || echo 0)" -ge "$ui" ]; } || r=0
     fi
     [ "$r" = 1 ] && [[ "$mt" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ui" ] && r=0   # last sign of life is from before the reboot
+    # Arceus X: a heartbeat written before this clone was last opened belongs to an older session, ignore it
+    [ "${EXE[$pkg]:-}" = arceus ] && [[ "$mt" =~ ^[0-9]+$ && "$ps" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ps" ] && mt=- w=-
     # The five states, same words as the website: ingame / idle / joining / dc / standby.
     # With the heartbeat on, a Delta clone is "joining" until its heartbeat says it is in the game (no guessing).
     # Arceus X clones share one folder, so they have no heartbeat yet; like the heartbeat being off, an open one counts as "ingame".
     if [ "$r" != 1 ]; then st=standby
-    else run=$((run+1)); { [ "$(cfg_num HB 1)" = 1 ] && [ "${EXE[$pkg]:-}" != arceus ]; } && st=joining || st=ingame
+    else run=$((run+1)); st=ingame
+      if [ "$(cfg_num HB 1)" = 1 ]; then
+        if [ "${EXE[$pkg]:-}" != arceus ]; then st=joining
+        # Arceus X: wait for its heartbeat only right after it opens; an older tool without the Arceus X heartbeat never writes one
+        elif [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -lt 300 ]; then st=joining; fi
+      fi
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=joining

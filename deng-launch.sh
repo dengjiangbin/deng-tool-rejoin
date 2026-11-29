@@ -259,6 +259,8 @@ import_cfg(){
   if [ "$CODE" = 200 ]; then say "${G}Diterapkan.${Z} Cloud phone ini menyesuaikan dalam ±1 menit."; else fail; fi
   wait_enter
 }
+# installed version label (v0.x) of a tool file, or "-" when it is missing or older than the labels
+lbl_of(){ local v; v=$(sed -n "s/^$2=\"\(v[0-9][0-9.]*\)\"$/\1/p" "$1" 2>/dev/null | head -1); printf '%s' "${v:--}"; }
 tool_ready(){ [ -f "$CODE616" ] || getfile "$RAW/code616.sh" "$CODE616" || { say 'Download failed'; read -r _ </dev/tty; return 1; }; }
 # Does the installed rejoin tool have the Configuration / Start screens? (checked once per tool version)
 CAPF="$DENG/.toolcaps"
@@ -291,6 +293,7 @@ menu(){
     info 'Account' "${W}$USERNAME"
     info 'Website' "$(agent_pid >/dev/null && printf '%s' "${G}online${Z} as $(agent_name)" || printf '%s' "${RB}offline")"
     info 'Key' "$([ -n "$KEY_LEFT" ] && printf '%s' "${G}active${Z}, $KEY_LEFT left" || printf '%s' "${Y}none${Z} (use Bind key)")"
+    info 'Version' "${W}Termux $(lbl_of "$CODE616" CODE616_LABEL)${Z} ${DIM}·${Z} ${W}Agent $(lbl_of "$AGENT" AGENT_LABEL)"
     rule
     if [ "$new" = 1 ]; then
       opt 1 'Configuration'
