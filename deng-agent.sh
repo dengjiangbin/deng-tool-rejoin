@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-1"
-AGENT_LABEL="v0.2"
+AGENT_VERSION="2026.11.30-2"
+AGENT_LABEL="v0.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -203,7 +203,7 @@ ensure_linked(){
 
 # ---------- status ----------
 # Reports phone totals AND a per-clone list so the site can control each clone.
-# Per clone: off / loading / ingame / dc / running. "ingame" comes from the heartbeat file
+# Per clone: ingame / idle / joining / dc / standby (same five words as the website). "ingame" comes from the heartbeat file
 # the code616 Lua writes every 5s while the clone is really inside a server.
 HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 # Timing settings as they are on this cloud phone right now (shown and edited on the website too).
@@ -236,16 +236,19 @@ probe_status(){
       of="${C616_CFG%/*}/opened/$pkg"; { [ -f "$of" ] && [ "$(stat -c %Y "$of" 2>/dev/null || echo 0)" -ge "$ui" ]; } || r=0
     fi
     [ "$r" = 1 ] && [[ "$mt" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ui" ] && r=0   # last sign of life is from before the reboot
-    if [ "$r" != 1 ]; then st=off
-    else run=$((run+1)); st=running
+    # The five states, same words as the website: ingame / idle / joining / dc / standby.
+    # With the heartbeat on, an open clone is "joining" until its heartbeat says it is in the game (no guessing).
+    # With the heartbeat off there is no game signal at all, so an open clone counts as "ingame".
+    if [ "$r" != 1 ]; then st=standby
+    else run=$((run+1)); [ "$(cfg_num HB 1)" = 1 ] && st=joining || st=ingame
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
-        elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=loading
-        elif [ "$w" = load ]; then [ $age -lt 600 ] && st=loading || st=stuck   # inside the game's loading screen
-        elif [ "$w" = tp ]; then [ $age -lt 600 ] && st=loading || st=stuck     # moving to another server
+        elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=joining
+        elif [ "$w" = load ]; then [ $age -lt 600 ] && st=joining || st=dc   # inside the game's loading screen; 10 min there = stuck
+        elif [ "$w" = tp ]; then [ $age -lt 600 ] && st=joining || st=dc     # moving to another server
         elif [ "$w" = ok ] && [ $age -le 120 ]; then st=ingame
           [ "${x:-}" = act ] && [[ "${y:-}" =~ ^[0-9]+$ ]] && [ "$y" -ge "$idl" ] && st=idle   # in the game, no sign of activity
-        elif [ "$w" = ok ]; then st=stuck; fi
+        elif [ "$w" = ok ]; then st=dc; fi   # heartbeat stopped: frozen / not responding
       fi
     fi
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex}')','
