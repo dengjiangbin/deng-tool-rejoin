@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-6"
-AGENT_LABEL="v0.7"
+AGENT_VERSION="2026.11.30-7"
+AGENT_LABEL="v0.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -236,6 +236,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
   for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}
     if [ "${EXE[$pkg]:-}" = arceus ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$ARX_DIR' N=code616_hb_$u.txt; one
 "
+    elif [ "${EXE[$pkg]:-}" = arceus ]; then one+="P=$pkg F= A='$ARX_DIR' N=code616_hb.txt; one
+"   # username unknown: the shared file (exact when one Arceus X clone runs)
     else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
 "; fi
   done
@@ -256,12 +258,9 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
     # With the heartbeat on, a Delta clone is "joining" until its heartbeat says it is in the game (no guessing).
     # Arceus X clones share one folder, so they have no heartbeat yet; like the heartbeat being off, an open one counts as "ingame".
     if [ "$r" != 1 ]; then st=standby
-    else run=$((run+1)); st=ingame
-      if [ "$(cfg_num HB 1)" = 1 ]; then
-        if [ "${EXE[$pkg]:-}" != arceus ]; then st=joining
-        # Arceus X: wait for its heartbeat only right after it opens; an older tool without the Arceus X heartbeat never writes one
-        elif [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -lt 300 ]; then st=joining; fi
-      fi
+    # no guessing: with the heartbeat on, an open clone (Delta or Arceus X) is "joining" until its own heartbeat says
+    # it is in the game; only with the heartbeat turned off (no game signal at all) does an open clone count as "ingame"
+    else run=$((run+1)); [ "$(cfg_num HB 1)" = 1 ] && st=joining || st=ingame
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=joining
