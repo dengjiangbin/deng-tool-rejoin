@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-5"
-AGENT_LABEL="v0.6"
+AGENT_VERSION="2026.11.30-6"
+AGENT_LABEL="v0.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -305,18 +305,27 @@ grid_slot(){ [ -f "$HOME/code616.sh" ] || return 0; root "pidof '$1'" >/dev/null
 # file's owner so the game can keep writing it.
 mark_starting(){ local f="$EXT_ROOT/$1/$HB_REL" d; d="${f%/*}"
   root "[ -d '$d' ] || exit 0; if [ -f '$f' ]; then printf 'ok %s start' \$(date +%s) > '$f'; else printf 'ok %s start' \$(date +%s) > '$f' && chown \$(stat -c %u:%g '$d') '$f'; fi" >/dev/null 2>&1; }
-open_one(){ allowed "$1" || return 1; busy_mark "$1"; grid_slot "$1"; mark_starting "$1"; root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
+open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"; mark_starting "$1"
+  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; sleep 3; termux_front; }
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
 # The busy mark tells code616's monitor to leave this clone alone meanwhile (no double launch).
 busy_mark(){ mkdir -p "${C616_CFG%/*}/busy" "${C616_CFG%/*}/opened" && : > "${C616_CFG%/*}/busy/$1" && : > "${C616_CFG%/*}/opened/$1"; }
-rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"
+rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_install
   root "am force-stop '$1'" >/dev/null 2>&1; sleep 2
   grid_slot "$1"; mark_starting "$1"
   # open it the normal way first so it takes its grid slot (a link launch skips the window settings), then hand it the link
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || return 1
   local i; for i in $(seq 1 20); do root "pidof '$1'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
-  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; }
+  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; sleep 2; termux_front; return $ok; }
+# A clone opening goes on top and Termux drops behind it (it keeps running): bring Termux back to the front.
+termux_front(){ root "am start -n com.termux/com.termux.app.TermuxActivity" >/dev/null 2>&1 || true; }
+# The heartbeat script is installed by the Termux tool; ask it to (re)install it in every clone (Delta and Arceus X),
+# so it does not depend on which Start was pressed. Only tools that know --hb-sync (caps hbsync:1) are asked.
+hb_install(){ [ -f "$TOOL" ] || return 0; [ "$(cfg_num HB 1)" = 1 ] || return 0
+  local s; s=$(cksum < "$TOOL" 2>/dev/null)
+  if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
+  [ "$HBC_OK" = 1 ] && timeout 40 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
 canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}";; esac; }
 target_url(){ canon_url "$(local_target)"; }
 # Links set per package on the website ("<pkg> <canonical target>" per line), shared with code616.
@@ -502,10 +511,10 @@ scan_key(){
   [ -n "$pkgs" ] || { KEYINFO='{}'; return; }
   raw=$(root "for p in $pkgs; do
       for f in \$(find /storage/emulated/0/Android/data/\$p/files /data/data/\$p/files /data/data/\$p/shared_prefs -maxdepth 6 -type f \\( -name license -o -name .license -o -name 'license.*' -o -name '*license*.xml' \\) 2>/dev/null | head -20); do
-        printf '%s\t%s\t' \"\$p\" \"\$f\"; head -c 2048 \"\$f\" 2>/dev/null | tr -d '\r\n\t'; echo
+        printf '%s\t%s\t' \"\$p\" \"\$f\"; head -c 2048 \"\$f\" 2>/dev/null | tr -d '\r\n\t\000'; echo
       done
     done" 2>/dev/null)
-  shared=$(root "head -c 2048 /storage/emulated/0/Delta/Internals/Cache/license" 2>/dev/null | tr -d '\r\n\t')
+  shared=$(root "head -c 2048 /storage/emulated/0/Delta/Internals/Cache/license" 2>/dev/null | tr -d '\r\n\t\000')
   exec_map; local arx='' p; for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && arx+="$p "; done
   KEYINFO=$(jq -Rnc --arg raw "$raw" --arg shared "$shared" --arg pkgs "$pkgs" --arg arx "$arx" '
     def keyof: if test("^[A-Za-z0-9._=-]{4,512}$") then .
@@ -690,6 +699,7 @@ loop(){
   # commands already taken before a restart (an update restarts the agent): never run twice
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
+  load_apps; hb_install
   while true; do
     load_apps
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; fi
