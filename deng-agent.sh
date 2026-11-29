@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-12"
-AGENT_LABEL="v1.3"
+AGENT_VERSION="2026.11.30-13"
+AGENT_LABEL="v1.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -323,6 +323,10 @@ off_mark(){ mkdir -p "$OFFD" && : > "$OFFD/$1"; }
 off_clear(){ rm -f "$OFFD/$1" "$RJD/$1" 2>/dev/null; true; }
 RJD="${C616_CFG%/*}/rj"
 rj_mark(){ mkdir -p "$RJD" && : > "$RJD/$1"; }
+# every package stopped by hand: nothing left for the monitor to look after, so it is switched off (the mirror of ▶ switching it on)
+all_off(){ local p; [ ${#APPS[@]} -gt 0 ] || return 1; for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] || return 1; done; return 0; }
+mon_off(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || return 0
+  kill -TERM "$p" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 1; done; true; }
 any_running(){ local p; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && return 0; done; return 1; }
 # ▶ on one package: make sure the monitor runs, looking after that package and those already open; closed ones stay closed
 mon_for(){ local p; [ "$(mon_on)" = true ] && return 0; [ -f "$TOOL" ] || return 0
@@ -499,7 +503,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
-               sleep 1; termux_front; sleep 1; raise_others; echo "stopped $pkg";;   # Termux back, the other running clones on top of it
+               sleep 1; termux_front; sleep 1; raise_others
+               if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
     rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"; rj_mark "$pkg"
                rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
