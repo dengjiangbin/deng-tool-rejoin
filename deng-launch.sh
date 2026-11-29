@@ -263,13 +263,13 @@ import_cfg(){
 lbl_of(){ local v; v=$(sed -n "s/^$2=\"\(v[0-9][0-9.]*\)\"$/\1/p" "$1" 2>/dev/null | head -1); printf '%s' "${v:--}"; }
 tool_ready(){ [ -f "$CODE616" ] || getfile "$RAW/code616.sh" "$CODE616" || { say 'Download failed'; read -r _ </dev/tty; return 1; }; }
 # Does the installed rejoin tool have the Configuration / Start screens? (checked once per tool version)
-CAPF="$DENG/.toolcaps"
+CAPF="$DENG/.toolcaps2"   # new name: drops the old cached "no" left by the caps:2-only check
 tool_new(){
   [ -f "$CODE616" ] || return 1
   local sum; sum=$(cksum < "$CODE616" 2>/dev/null)
   if [ "$(sed -n 1p "$CAPF" 2>/dev/null)" != "$sum" ]; then
     local ok=0
-    timeout 10 bash "$CODE616" --caps </dev/null 2>/dev/null | grep -q '^caps:2' && ok=1
+    timeout 10 bash "$CODE616" --caps </dev/null 2>/dev/null | grep -qE '^caps:([2-9]|[1-9][0-9]+)$' && ok=1   # caps 2 or newer
     printf '%s\n%s\n' "$sum" "$ok" > "$CAPF"
   fi
   [ "$(sed -n 2p "$CAPF" 2>/dev/null)" = 1 ]
