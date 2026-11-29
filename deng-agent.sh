@@ -13,7 +13,7 @@ LAUNCH_AUTH="$LAUNCH_DIR/auth"
 DEFAULT_SERVER="https://deng-rejoin.discloud.dev"
 launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="$(cat "$LAUNCH_DIR/server" 2>/dev/null)"; printf '%s' "${s%/}"; }
 PIDFILE="$BASE/agent.pid"
-AGENT_VERSION="2026.11.29-10"
+AGENT_VERSION="2026.11.29-11"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -421,7 +421,12 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                fi
                DELAY=$(clone_delay); for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && continue
                  url=$(want_url "$p"); if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; else open_one "$p" || ok=0; fi; sleep "$DELAY"; done; echo "opened ${#APPS[@]}";;
-    stop_all)  for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; echo "stopped ${#APPS[@]}";;
+    stop_all)  # the website Stop: monitor off first (or it would rejoin them), then every clone closed
+               if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^stop:1'; then
+                 out=$(timeout 60 bash "$HOME/code616.sh" --stop-quiet </dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r')
+                 n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+'); [ -n "$n" ] && { echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; }
+               fi
+               for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; echo "stopped ${#APPS[@]}";;
     rejoin_all) DELAY=$(clone_delay); local n=0
                for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
