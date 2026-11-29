@@ -13,7 +13,7 @@ LAUNCH_AUTH="$LAUNCH_DIR/auth"
 DEFAULT_SERVER="https://deng-rejoin.discloud.dev"
 launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="$(cat "$LAUNCH_DIR/server" 2>/dev/null)"; printf '%s' "${s%/}"; }
 PIDFILE="$BASE/agent.pid"
-AGENT_VERSION="2026.11.29-13"
+AGENT_VERSION="2026.11.29-14"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -450,7 +450,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_key) local only=''; only=$(jq -r '.pkg // empty' <<<"$pl"); [ -n "$only" ] && { allowed "$only" || { echo 'unknown clone'; return 1; }; }
              write_key "$(jq -r '.key' <<<"$pl")" "$(jq -r '.mode' <<<"$pl")" "$only";;
     set_packages) set_packages "$pl";;
-    update_agent) : > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
+    update_agent) # the website says which versions are current: keep trying until both are in (up to 5 minutes)
+                  local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
+                  [[ "$wa" =~ ^[0-9.]+-[0-9]+$ ]] || wa=-; [[ "$wt" =~ ^[0-9.]+-[0-9]+$ ]] || wt=-
+                  printf '%s %s\n' "$wa" "$wt" > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
     *) echo "unknown action"; return 1;;
   esac
   [ "$ok" = 1 ]
@@ -588,13 +591,15 @@ worker(){
 # the old copy; the new one is used the next time it starts.
 TOOL="$HOME/code616.sh"; TOOL_URL="${SELF_URL%/*}/code616.sh"
 tool_ver(){ sed -n 's/^CODE616_VERSION="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
-# Download the newest copy: GitHub first (cache-busted), then the website's copy (refreshed every 10s).
-# Both lag a fresh release by at most seconds; an older or equal copy is never installed.
+# Download the newest copy: GitHub raw first, then GitHub's API (never served from a cache, so a release
+# minutes old is there too), then the website's copy. An older or equal copy is never installed.
 # $1 = GitHub url, $2 = website name, $3 = file to write, $4 = sed pattern for the version, $5 = version we have now
 fetch_newer(){ local r u nv
   for r in 1 2; do
-    for u in "$1?t=$(date +%s)" "https://rejoin.deng.my.id/dl/$2?t=$(date +%s)"; do
-      curl -fsSL -m 60 "$u" -o "$3" 2>/dev/null || continue
+    for u in "$1?t=$(date +%s)" "api:$2" "https://rejoin.deng.my.id/dl/$2?t=$(date +%s)"; do
+      if [ "${u%%:*}" = api ]; then
+        curl -fsSL -m 60 -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/dengjiangbin/deng-tool-rejoin/contents/$2?ref=main" -o "$3" 2>/dev/null || continue
+      else curl -fsSL -m 60 "$u" -o "$3" 2>/dev/null || continue; fi
       nv=$(sed -n "$4" "$3" | head -1)
       [ -n "$nv" ] && { [ -z "$5" ] || { [ "$nv" != "$5" ] && [ "$(printf '%s\n%s\n' "$5" "$nv" | sort -V | tail -1)" = "$nv" ]; }; } && return 0
     done
@@ -622,6 +627,23 @@ self_update(){
   rm -f "$tmp"; return 1
 }
 
+# One try at the update the website asked for. Wanted versions known: retried every 30s until both are in
+# (a release minutes old can still be missing from GitHub's cache). Unknown (older website): one try, as before.
+ver_lt(){ [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
+update_round(){ local nt=0 na=0
+  UPD_NEXT=$(( $(date +%s) + 30 ))
+  if [ "${UPW_T:--}" = - ] && [ "${UPW_A:--}" = - ]; then UPD_UNTIL=0; update_tool; self_update || say "Agent is up to date ($AGENT_VERSION)."; return; fi
+  [ "${UPW_T:--}" != - ] && { [ -z "$(tool_ver)" ] || ver_lt "$(tool_ver)" "$UPW_T"; } && nt=1
+  [ "${UPW_A:--}" != - ] && ver_lt "$AGENT_VERSION" "$UPW_A" && na=1
+  [ $nt = 1 ] && { update_tool || true; [ -n "$(tool_ver)" ] && ! ver_lt "$(tool_ver)" "$UPW_T" && nt=0; }
+  if [ $na = 1 ]; then
+    # the restart forgets what is still to do: leave it for the new copy
+    [ $nt = 1 ] && printf '%s %s\n' "$UPW_A" "$UPW_T" > "$BASE/.update"
+    self_update || rm -f "$BASE/.update"
+  fi
+  [ $nt = 0 ] && [ $na = 0 ] && { UPD_UNTIL=0; say "Up to date (agent $AGENT_VERSION, tool $(tool_ver))."; }
+  return 0; }
+
 # ---------- main loop ----------
 loop(){
   say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
@@ -635,7 +657,8 @@ loop(){
   while true; do
     load_apps
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; fi
-    if [ -f "$BASE/.update" ]; then rm -f "$BASE/.update"; update_tool; self_update || say "Agent is up to date ($AGENT_VERSION)."; fi
+    if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
+    if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 0 ]; then
       scan_key; scan_users
       [ -s "$REMOTE" ] && sync_now "$(cat "$REMOTE")"
