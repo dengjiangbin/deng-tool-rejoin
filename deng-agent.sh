@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-10"
-AGENT_LABEL="v1.1"
+AGENT_VERSION="2026.11.30-11"
+AGENT_LABEL="v1.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -305,7 +305,7 @@ grid_slot(){ [ -f "$HOME/code616.sh" ] || return 0; root "pidof '$1'" >/dev/null
 mark_starting(){ local f="$EXT_ROOT/$1/$HB_REL" d; d="${f%/*}"
   root "[ -d '$d' ] || exit 0; if [ -f '$f' ]; then printf 'ok %s start' \$(date +%s) > '$f'; else printf 'ok %s start' \$(date +%s) > '$f' && chown \$(stat -c %u:%g '$d') '$f'; fi" >/dev/null 2>&1; }
 open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"; mark_starting "$1"; termux_front; sleep 1
-  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
+  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; raise_others "$1"; }
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
 # The busy mark tells code616's monitor to leave this clone alone meanwhile (no double launch).
@@ -325,9 +325,13 @@ rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_insta
   # open it the normal way first so it takes its grid slot (a link launch skips the window settings), then hand it the link
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || return 1
   local i; for i in $(seq 1 20); do root "pidof '$1'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
-  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; }
+  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; raise_others "$1"; return $ok; }
 # Bring Termux up before a clone opens: the clone then lands on top and Termux stays open right behind it.
 termux_front(){ root "am start -n com.termux/com.termux.app.TermuxActivity" >/dev/null 2>&1 || true; }
+# Termux stays visible behind the clones: after Termux is brought up, lift every other running clone back on top
+# (a launcher tap on a running app only brings its window forward, nothing restarts).
+raise_others(){ local p; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] && continue
+  root "pidof '$p'" >/dev/null 2>&1 && root "monkey -p '$p' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; done; return 0; }
 # The heartbeat script is installed by the Termux tool; ask it to (re)install it in every clone (Delta and Arceus X),
 # so it does not depend on which Start was pressed. Only tools that know --hb-sync (caps hbsync:1) are asked.
 hb_install(){ [ -f "$TOOL" ] || return 0; [ "$(cfg_num HB 1)" = 1 ] || return 0
@@ -485,7 +489,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
-               sleep 1; any_running || termux_front; echo "stopped $pkg";;   # nothing else open: show Termux instead of an empty screen
+               sleep 1; termux_front; sleep 1; raise_others; echo "stopped $pkg";;   # Termux back, the other running clones on top of it
     rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"
                rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
@@ -554,6 +558,8 @@ scan_users(){ local raw pkg u
       u=\$(grep -hoE '<string name=\"(username|userName|UserName|user_name|LastUsername|lastLoggedInUsername)\">[^<]{3,20}<' \$d/*.xml 2>/dev/null | head -1 | sed -E 's/.*\">([^<]*)<$/\\1/')
       [ -n \"\$u\" ] && echo \"\$p \$u\"; done" 2>/dev/null)
   while read -r pkg u; do [[ -n "$pkg" && "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] && RBX[$pkg]=$u; done <<< "$raw"
+  local f="${C616_CFG%/*}/rbx_users"; mkdir -p "${f%/*}"
+  { for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done; } > "$f.$$" && { cmp -s "$f.$$" "$f" && rm -f "$f.$$" || mv -f "$f.$$" "$f"; }
 }
 
 # The "different server" auto-rejoin was removed (it caused chaos). Clean up what it left in each clone.
