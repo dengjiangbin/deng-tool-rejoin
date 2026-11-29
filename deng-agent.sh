@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-2"
-AGENT_LABEL="v0.3"
+AGENT_VERSION="2026.11.30-3"
+AGENT_LABEL="v0.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -237,10 +237,10 @@ probe_status(){
     fi
     [ "$r" = 1 ] && [[ "$mt" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ui" ] && r=0   # last sign of life is from before the reboot
     # The five states, same words as the website: ingame / idle / joining / dc / standby.
-    # With the heartbeat on, an open clone is "joining" until its heartbeat says it is in the game (no guessing).
-    # With the heartbeat off there is no game signal at all, so an open clone counts as "ingame".
+    # With the heartbeat on, a Delta clone is "joining" until its heartbeat says it is in the game (no guessing).
+    # Arceus X clones share one folder, so they have no heartbeat yet; like the heartbeat being off, an open one counts as "ingame".
     if [ "$r" != 1 ]; then st=standby
-    else run=$((run+1)); [ "$(cfg_num HB 1)" = 1 ] && st=joining || st=ingame
+    else run=$((run+1)); { [ "$(cfg_num HB 1)" = 1 ] && [ "${EXE[$pkg]:-}" != arceus ]; } && st=joining || st=ingame
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=joining
