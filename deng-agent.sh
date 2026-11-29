@@ -13,7 +13,7 @@ LAUNCH_AUTH="$LAUNCH_DIR/auth"
 DEFAULT_SERVER="https://deng-rejoin.discloud.dev"
 launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="$(cat "$LAUNCH_DIR/server" 2>/dev/null)"; printf '%s' "${s%/}"; }
 PIDFILE="$BASE/agent.pid"
-AGENT_VERSION="2026.11.29-14"
+AGENT_VERSION="2026.11.29-15"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -653,6 +653,8 @@ loop(){
   exec 3>"$FIFO"
   trap 'kill $WORKER 2>/dev/null; rm -f "$PIDFILE" "$FIFO"' EXIT
   declare -A SENT=()
+  # commands already taken before a restart (an update restarts the agent): never run twice
+  local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
   while true; do
     load_apps
@@ -683,7 +685,8 @@ loop(){
       while IFS= read -r c; do
         [ -n "$c" ] || continue
         id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
-        SENT[$id]=1; printf '%s\n' "$c" >&3
+        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"; printf '%s\n' "$c" >&3
+        [ "$(wc -l < "$BASE/taken_ids" 2>/dev/null || echo 0)" -gt 300 ] && { tail -n 100 "$BASE/taken_ids" > "$BASE/taken_ids.t" && mv -f "$BASE/taken_ids.t" "$BASE/taken_ids"; }
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
     sleep "$POLL"
