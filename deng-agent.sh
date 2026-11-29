@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-8"
-AGENT_LABEL="v0.9"
+AGENT_VERSION="2026.11.30-9"
+AGENT_LABEL="v1.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -271,7 +271,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
         elif [ "$w" = ok ]; then st=dc; fi   # heartbeat stopped: frozen / not responding
       fi
     fi
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex}')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,off:$off}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$(mon_on)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon}'
@@ -309,6 +309,15 @@ open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
 # The busy mark tells code616's monitor to leave this clone alone meanwhile (no double launch).
+# A package stopped by hand (■ on the website) is marked "off": the monitor leaves it closed and its uptime pauses.
+OFFD="${C616_CFG%/*}/off"
+off_mark(){ mkdir -p "$OFFD" && : > "$OFFD/$1"; }
+off_clear(){ rm -f "$OFFD/$1" 2>/dev/null; true; }
+any_running(){ local p; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && return 0; done; return 1; }
+# ▶ on one package: make sure the monitor runs, looking after that package and those already open; closed ones stay closed
+mon_for(){ local p; [ "$(mon_on)" = true ] && return 0; [ -f "$TOOL" ] || return 0
+  for p in "${APPS[@]}"; do [ "$p" = "$1" ] && continue; root "pidof '$p'" >/dev/null 2>&1 || off_mark "$p"; done
+  timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1; true; }
 busy_mark(){ mkdir -p "${C616_CFG%/*}/busy" "${C616_CFG%/*}/opened" && : > "${C616_CFG%/*}/busy/$1" && : > "${C616_CFG%/*}/opened/$1"; }
 rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_install
   root "am force-stop '$1'" >/dev/null 2>&1; sleep 2
@@ -466,16 +475,18 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     stop_all)  # the website Stop: monitor off first (or it would rejoin them), then every clone closed
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^stop:1'; then
                  out=$(timeout 60 bash "$HOME/code616.sh" --stop-quiet </dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r')
-                 n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+'); [ -n "$n" ] && { echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; }
+                 n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+'); [ -n "$n" ] && { sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; }
                fi
-               for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; echo "stopped ${#APPS[@]}";;
+               for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; termux_front; echo "stopped ${#APPS[@]}";;
     rejoin_all) DELAY=$(clone_delay); local n=0
                for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
-    start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg")
-               if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi && echo "started $pkg" || { echo 'failed'; return 1; };;
-    stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; root "am force-stop '$pkg'" >/dev/null 2>&1; echo "stopped $pkg";;
-    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }
+    start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
+               if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
+               mon_for "$pkg"; echo "started $pkg, monitor on";;
+    stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
+               sleep 1; any_running || termux_front; echo "stopped $pkg";;   # nothing else open: show Termux instead of an empty screen
+    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"
                rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
     push_script) write_script "$(jq -r '.name' <<<"$pl")" "$(jq -r '.body' <<<"$pl")" "$(jq -r '.ex // empty' <<<"$pl")" && echo pushed || { echo 'push failed'; return 1; };;
