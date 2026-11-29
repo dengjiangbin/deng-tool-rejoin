@@ -13,7 +13,10 @@ LAUNCH_AUTH="$LAUNCH_DIR/auth"
 DEFAULT_SERVER="https://deng-rejoin.discloud.dev"
 launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="$(cat "$LAUNCH_DIR/server" 2>/dev/null)"; printf '%s' "${s%/}"; }
 PIDFILE="$BASE/agent.pid"
-AGENT_VERSION="2026.11.29-15"
+# AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
+# AGENT_LABEL: version shown to users; bump each release.
+AGENT_VERSION="2026.11.29-16"
+AGENT_LABEL="v0.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -207,13 +210,13 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 probe_status(){
   load_apps; exec_map
-  local total=${#APPS[@]} run=0 list='' now pkg r mt w x st age raw ui oom kb of
+  local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
@@ -221,7 +224,9 @@ probe_status(){
   # and its heartbeat file '<ok|dc> <time> [start]'
   raw=$(root "for p in ${APPS[*]}; do f=/storage/emulated/0/Android/data/\$p/$HB_REL; r=0; o=-; k=-; i=\$(pidof \$p 2>/dev/null | cut -d' ' -f1); [ -n \"\$i\" ] && { r=1; o=\$(cat /proc/\$i/oom_score_adj 2>/dev/null || echo -); k=\$(sed -n 's/^VmRSS:[^0-9]*\\([0-9]*\\).*/\\1/p' /proc/\$i/status 2>/dev/null); }
           if [ -f \$f ]; then echo \"\$p \$r \$o \${k:--} \$(stat -c %Y \$f) \$(head -c 60 \$f | tr -d '\n')\"; else echo \"\$p \$r \$o \${k:--} - -\"; fi; done" 2>/dev/null)
-  while read -r pkg r oom kb mt w _t x _; do
+  # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
+  idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=900
+  while read -r pkg r oom kb mt w _t x y _; do
     [ -n "$pkg" ] || continue
     # no heartbeat file to go by: only a process that is cached in the background (900+), small (Roblox not loaded,
     # under 250 MB) and not opened by DENG since the phone started counts as closed. A minimized clone stays running.
@@ -235,14 +240,16 @@ probe_status(){
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=loading
         elif [ "$w" = load ]; then [ $age -lt 600 ] && st=loading || st=stuck   # inside the game's loading screen
+        elif [ "$w" = tp ]; then [ $age -lt 600 ] && st=loading || st=stuck     # moving to another server
         elif [ "$w" = ok ] && [ $age -le 120 ]; then st=ingame
+          [ "${x:-}" = act ] && [[ "${y:-}" =~ ^[0-9]+$ ]] && [ "$y" -ge "$idl" ] && st=idle   # in the game, no sign of activity
         elif [ "$w" = ok ]; then st=stuck; fi
       fi
     fi
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,tool:$tool,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev}'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev}'
 }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
@@ -441,7 +448,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     remove_script) remove_script "$(jq -r '.name' <<<"$pl")"; echo removed;;
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 300; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
-                  set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2
+                  set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
                   # Auto Start needs DENG to open with Termux: make sure that is on as well
                   od=$(jq -r '.opendeng // empty' <<<"$pl"); [ "$(cfg_num AUTOSTART 0)" = 1 ] && od=1
                   if [ "$od" = 1 ]; then rm -f "$HOME/.deng/noauto"; [ -f "$HOME/.deng/deng-launch.sh" ] && bash "$HOME/.deng/deng-launch.sh" --autostart-install >/dev/null 2>&1 </dev/null
@@ -591,6 +598,7 @@ worker(){
 # the old copy; the new one is used the next time it starts.
 TOOL="$HOME/code616.sh"; TOOL_URL="${SELF_URL%/*}/code616.sh"
 tool_ver(){ sed -n 's/^CODE616_VERSION="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
+tool_label(){ sed -n 's/^CODE616_LABEL="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
 # Download the newest copy: GitHub raw first, then GitHub's API (never served from a cache, so a release
 # minutes old is there too), then the website's copy. An older or equal copy is never installed.
 # $1 = GitHub url, $2 = website name, $3 = file to write, $4 = sed pattern for the version, $5 = version we have now
