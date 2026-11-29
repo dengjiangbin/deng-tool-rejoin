@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-4"
-AGENT_LABEL="v0.5"
+AGENT_VERSION="2026.11.30-5"
+AGENT_LABEL="v0.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -226,9 +226,11 @@ probe_status(){
   # and its heartbeat file '<ok|dc> <time> [start]'
   # Delta keeps the heartbeat inside each clone; Arceus X clones share one folder, so each writes code616_hb_<user>.txt there.
   local rs one='' u
-  rs='one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
+  rs='BT=$(sed -n "s/^btime //p" /proc/stat)
+one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
   i=$(pidof $P 2>/dev/null | cut -d" " -f1)
-  [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null); s=$(stat -c %Y /proc/$i 2>/dev/null); }
+  [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null)
+    t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
   if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 60 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
   for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}
