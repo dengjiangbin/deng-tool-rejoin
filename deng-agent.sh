@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-11"
-AGENT_LABEL="v1.2"
+AGENT_VERSION="2026.11.30-12"
+AGENT_LABEL="v1.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -203,7 +203,7 @@ ensure_linked(){
 
 # ---------- status ----------
 # Reports phone totals AND a per-clone list so the site can control each clone.
-# Per clone: ingame / idle / joining / dc / standby (same five words as the website). "ingame" comes from the heartbeat file
+# Per clone: ingame / idle / joining / rejoining / dc / standby (same six words as the website). "ingame" comes from the heartbeat file
 # the code616 Lua writes every 5s while the clone is really inside a server.
 HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 # Timing settings as they are on this cloud phone right now (shown and edited on the website too).
@@ -244,6 +244,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
   raw=$(root "$rs$one" 2>/dev/null)
   # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
   idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=900
+  local mon; mon=$(mon_on)
   while read -r pkg r oom kb ps mt w _t x y _; do
     [ -n "$pkg" ] || continue
     # A heartbeat written before this process started belongs to an older session (the clone was closed since): ignore it.
@@ -271,10 +272,17 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
         elif [ "$w" = ok ]; then st=dc; fi   # heartbeat stopped: frozen / not responding
       fi
     fi
+    # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
+    # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
+    of="$RJD/$pkg"
+    if [ -f "$of" ]; then ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
+      if [ "$st" = ingame ] || [ "$st" = idle ] || [ $((now-ot)) -gt 900 ] || [ -f "$OFFD/$pkg" ]; then rm -f "$of"
+      elif [ "$st" = joining ] || { [ "$st" = standby ] && [ "$mon" = true ]; }; then st=rejoining; fi
+    fi
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,off:$off}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$(mon_on)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon}'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon}'
 }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
@@ -312,7 +320,9 @@ open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"
 # A package stopped by hand (■ on the website) is marked "off": the monitor leaves it closed and its uptime pauses.
 OFFD="${C616_CFG%/*}/off"
 off_mark(){ mkdir -p "$OFFD" && : > "$OFFD/$1"; }
-off_clear(){ rm -f "$OFFD/$1" 2>/dev/null; true; }
+off_clear(){ rm -f "$OFFD/$1" "$RJD/$1" 2>/dev/null; true; }
+RJD="${C616_CFG%/*}/rj"
+rj_mark(){ mkdir -p "$RJD" && : > "$RJD/$1"; }
 any_running(){ local p; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && return 0; done; return 1; }
 # ▶ on one package: make sure the monitor runs, looking after that package and those already open; closed ones stay closed
 mon_for(){ local p; [ "$(mon_on)" = true ] && return 0; [ -f "$TOOL" ] || return 0
@@ -490,7 +500,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                mon_for "$pkg"; echo "started $pkg, monitor on";;
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
                sleep 1; termux_front; sleep 1; raise_others; echo "stopped $pkg";;   # Termux back, the other running clones on top of it
-    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"
+    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"; rj_mark "$pkg"
                rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
     push_script) write_script "$(jq -r '.name' <<<"$pl")" "$(jq -r '.body' <<<"$pl")" "$(jq -r '.ex // empty' <<<"$pl")" && echo pushed || { echo 'push failed'; return 1; };;
