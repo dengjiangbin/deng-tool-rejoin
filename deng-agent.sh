@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-4"
-AGENT_LABEL="v2.2"
+AGENT_VERSION="2026.12.01-5"
+AGENT_LABEL="v2.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -700,7 +700,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   df -h /data 2>/dev/null | tail -n 1
   echo; echo "===== MONITOR ====="
   echo "running    : $(mon_on)   heal misses: ${MON_DEAD:-0}"
-  echo "hwid pin   : $(su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)  (from server: ${HW_PIN:0:10})"
+  echo "hwid pin   : $(su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)"
   echo "mon_want   : $([ -f "$L/mon_want" ] && echo set || echo 'not set')   one-time check done: $([ -f "$L/.mon_want_v1" ] && echo yes || echo no)"
   echo "lock dir   : $(ls -la "$L/monitor.lock" 2>&1 | tr '\n' ' ')"
   for f in pid ver; do echo "lock $f   : $(cat "$L/monitor.lock/$f" 2>/dev/null || echo -)"; done
