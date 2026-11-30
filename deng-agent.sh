@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-17"
-AGENT_LABEL="v1.8"
+AGENT_VERSION="2026.12.01-1"
+AGENT_LABEL="v1.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -325,9 +325,22 @@ RJD="${C616_CFG%/*}/rj"
 rj_mark(){ mkdir -p "$RJD" && : > "$RJD/$1"; }
 # every package stopped by hand: nothing left for the monitor to look after, so it is switched off (the mirror of ▶ switching it on)
 all_off(){ local p; [ ${#APPS[@]} -gt 0 ] || return 1; for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] || return 1; done; return 0; }
-mon_off(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || return 0
+mon_off(){ local p; rm -f "${C616_CFG%/*}/mon_want"; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || return 0
   kill -TERM "$p" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 1; done; true; }
 any_running(){ local p; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && return 0; done; return 1; }
+# The monitor should be running (mon_want is set by Start and cleared by Stop) but it is gone: Android killed Termux,
+# the phone restarted, or an update cut it off. Clones stay in game without it, so nothing would rejoin them. Bring it back.
+# One time, for phones from before mon_want: a clone open and not stopped by hand means the monitor was meant to be on.
+mon_heal(){ local w="${C616_CFG%/*}/mon_want" m="${C616_CFG%/*}/.mon_want_v1" p
+  [ -f "$TOOL" ] || return 0
+  if [ ! -f "$m" ]; then : > "$m"
+    [ -f "$w" ] || for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && { : > "$w"; break; }; done; fi
+  [ -f "$w" ] || { MON_DEAD=0; return 0; }
+  [ "$(mon_on)" = true ] && { MON_DEAD=0; return 0; }
+  [ "${NOKEY:-0}" = 1 ] && return 0                     # no key: nothing to run yet
+  MON_DEAD=$(( ${MON_DEAD:-0} + 1 )); [ "$MON_DEAD" -ge 2 ] || return 0   # gone on two checks in a row
+  MON_DEAD=0; say 'The monitor stopped without a Stop; starting it again'
+  timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1; true; }
 # ▶ on one package: make sure the monitor runs, looking after that package and those already open; closed ones stay closed
 mon_for(){ local p; [ "$(mon_on)" = true ] && return 0; [ -f "$TOOL" ] || return 0
   for p in "${APPS[@]}"; do [ "$p" = "$1" ] && continue; root "pidof '$p'" >/dev/null 2>&1 || off_mark "$p"; done
@@ -745,6 +758,7 @@ loop(){
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; fi
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
+    if [ $((tick % 6)) = 3 ]; then mon_heal; fi
     if [ $((tick % 6)) = 0 ]; then
       mon_fresh
       scan_key; scan_users
