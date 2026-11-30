@@ -16,7 +16,7 @@ PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
 AGENT_VERSION="2026.12.01-6"
-AGENT_LABEL="v2.4"
+AGENT_LABEL="v2.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -438,7 +438,7 @@ script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
   done < <(script_dirs); }
 # where a script lives on this phone -> executor: d = Delta only, a = Arceus X only, da = both
 ex_of_groups(){ case "$1" in d) echo delta;; a) echo arceus;; *) echo '';; esac; }
-script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != deng_srv ]]; }
+script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_srv ]]; }
 write_script_file(){ # name file [delta|arceus|'']   (byte-exact copy into that executor's folders)
   local name="${1%.lua}" src="$2" dir n=0
   script_ok "$name" || return 1
@@ -454,7 +454,7 @@ local_scripts(){ local cmd='' d t   # each folder quoted on its own: "Arceus X" 
   while IFS= read -r d; do [ -n "$d" ] || continue; t=d; [ "$d" = "$ARX_AUTO" ] && t=a
     cmd+="(cd '$d' && md5sum *.lua | sed 's/^/$t /') 2>/dev/null; "; done < <(script_dirs); [ -n "$cmd" ] || return 0
   root "$cmd" 2>/dev/null \
-    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="deng_srv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
+    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_srv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
            END{for(f in s){x=""; if(index(g[f],"d")) x=x "d"; if(index(g[f],"a")) x=x "a"; print f, s[f], c[f], x, nd[f]+0}}'; }
 local_script_file(){ # name outfile
   local name="$1" out="$2" dir
