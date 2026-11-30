@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-11"
-AGENT_LABEL="v2.8"
+AGENT_VERSION="2026.12.01-12"
+AGENT_LABEL="v2.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -241,7 +241,7 @@ probe_status(){
   # Delta keeps the heartbeat inside each clone; Arceus X clones share one folder, so each writes code616_hb_<user>.txt there.
   local rs one='' u
   rs='BT=$(sed -n "s/^btime //p" /proc/stat)
-one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
+one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
   i=$(pidof $P 2>/dev/null | cut -d" " -f1)
   [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null)
     t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
@@ -304,7 +304,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
     fi
     # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
     of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,off:$off}')','
+    local exn=''; case "${EXE[$pkg]:-}" in delta) exn='Delta';; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor)
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
@@ -426,12 +427,23 @@ write_pkg_links(){ local cfg="$1" tmp="$PKG_LINKS.agent.$$" n=0 p one t
 EXT_ROOT=/storage/emulated/0/Android/data
 # Executors. Delta keeps its files inside each clone's own folder (files/gloop/external).
 # Arceus X leaves that folder empty and keeps one shared folder on the phone for all its clones.
-ARX_DIR='/storage/emulated/0/Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"
+ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"
+# Shared-folder executors (one folder on /sdcard for all clones, like Arceus X). The first one present wins; its
+# name is shown on the sticker and its own Autoexec folder gets the heartbeat. Delta (per clone, gloop/external) is
+# handled separately and always takes priority for a clone that has it. Order = how DENG prefers them when several exist.
+SX_FOLDERS='"Arceus X" Fluxus Delta Hydrogen Codex Cryptic Evon Krnl Trigon Vega Solara Wave Swift Nihon Electron Potassium'
+resolve_sx(){ local f a
+  f=$(root "for d in $SX_FOLDERS; do [ -d \"/storage/emulated/0/\$d\" ] && { printf '%s\n' \"\$d\"; break; }; done" 2>/dev/null | head -1)
+  if [ -n "$f" ]; then ARX_DIR="/storage/emulated/0/$f"; ARX_NAME="$f"
+    a=$(root "find '$ARX_DIR' -maxdepth 1 -type d -iname 'autoexec*' 2>/dev/null | head -1" 2>/dev/null)
+    ARX_AUTO="${a:-$ARX_DIR/Autoexec}"
+  else ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"; fi; }
 declare -A EXE=()
-exec_map(){ local raw p e; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0
+exec_map(){ local raw p e; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx
   raw=$(root "a=0; [ -d '$ARX_DIR' ] && a=1; for p in ${APPS[*]}; do if [ -d $EXT_ROOT/\$p/files/gloop/external ]; then echo \"\$p delta\"; elif [ \$a = 1 ]; then echo \"\$p arceus\"; fi; done" 2>/dev/null)
   while read -r p e; do [ -n "$p" ] && EXE[$p]=$e; done <<< "$raw"; }
 script_dirs(){ # prints every script folder: one per Delta clone, plus the shared Arceus X folder once
+  resolve_sx
   local p ext dir owner arx=0
   for p in "${APPS[@]}"; do ext="$EXT_ROOT/$p/files/gloop/external"; dir="$ext/Autoexecute"
     if root "test -d '$dir' && test ! -L '$dir'" >/dev/null 2>&1; then printf '%s\n' "$dir"
