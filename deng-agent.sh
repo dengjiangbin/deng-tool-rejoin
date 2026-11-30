@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-6"
-AGENT_LABEL="v2.5"
+AGENT_VERSION="2026.12.01-9"
+AGENT_LABEL="v2.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -290,8 +290,12 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
     # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
     of="$RJD/$pkg"
     if [ -f "$of" ]; then ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
-      if [ "$st" = ingame ] || [ "$st" = idle ] || [ $((now-ot)) -gt 900 ] || [ -f "$OFFD/$pkg" ]; then rm -f "$of"
-      elif [ "$st" = joining ] || { [ "$st" = standby ] && [ "$mon" = true ]; }; then st=rejoining; fi
+      # Clear the marker only once the clone is genuinely back: stopped by hand, stuck too long (15 min), or in game for
+      # a while. A fresh marker (<25s) is kept even if the heartbeat still reads in-game, because the monitor writes it a
+      # few seconds BEFORE it closes the clone (it waits a moment to be sure); otherwise the bring-back would flash
+      # "Joining" instead of "Rejoining" for an in-game clone that is being rejoined (e.g. after being idle).
+      if [ -f "$OFFD/$pkg" ] || [ $((now-ot)) -gt 900 ] || { [ $((now-ot)) -gt 25 ] && { [ "$st" = ingame ] || [ "$st" = idle ]; }; }; then rm -f "$of"
+      elif [ "$st" = joining ] || [ "$st" = ingame ] || [ "$st" = idle ] || { [ "$st" = standby ] && [ "$mon" = true ]; }; then st=rejoining; fi
     fi
     # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
     of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
