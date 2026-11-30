@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-9"
-AGENT_LABEL="v2.6"
+AGENT_VERSION="2026.12.01-10"
+AGENT_LABEL="v2.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -284,6 +284,11 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
         elif [ "$w" = ok ] && [ $age -le 120 ]; then st=ingame
           [ "${x:-}" = act ] && [[ "${y:-}" =~ ^[0-9]+$ ]] && [ "$y" -ge "$idl" ] && st=idle   # in the game, no sign of activity
         elif [ "$w" = ok ]; then st=dc; fi   # heartbeat stopped: frozen / not responding
+      else
+        # Running but NO heartbeat file at all. The executor has not attached (not installed, not logged in, or not
+        # injecting). For the first few minutes this is normal loading (keep "joining"); after 5 minutes with zero game
+        # signal the clone is stuck, so show Disconnected instead of a hopeful "Joining" that never becomes In game.
+        [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc
       fi
     fi
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
