@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-10"
-AGENT_LABEL="v2.7"
+AGENT_VERSION="2026.12.01-11"
+AGENT_LABEL="v2.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -732,6 +732,26 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo; echo "===== CLONES ====="
   for p in "${APPS[@]}"; do echo "$p  pid=$(root "pidof '$p'" 2>/dev/null | head -1)  off=$([ -f "$OFFD/$p" ] && echo yes || echo no)  link=$(pkg_target "$p" | cut -c1-60)"; done
   echo "status: $(probe_status 2>/dev/null | jq -c 'del(.sys)' 2>/dev/null | cut -c1-4000)"
+  echo; echo "===== EXECUTOR MAP ====="
+  # Which executors DENG knows: Delta (per clone, files/gloop/external) and Arceus X (shared /sdcard/Arceus X).
+  # This maps what is ACTUALLY on the phone so we can recognise other executors and add support for them.
+  declare -A EXE=(); exec_map >/dev/null 2>&1 || true
+  echo "shared folders on /sdcard (known executors):"
+  local ex p; for ex in 'Arceus X' 'ArceusX' 'Delta' 'Fluxus' 'Hydrogen' 'Codex' 'Cryptic' 'Evon' 'Krnl' 'Trigon' 'Vega' 'Solara' 'Wave' 'Swift' 'Nihon' 'Electron' 'Potassium' 'Delta X'; do
+    root "test -d '/storage/emulated/0/$ex'" >/dev/null 2>&1 && echo "  [yes] /sdcard/$ex"
+  done
+  echo "other /sdcard folders that look like an executor (have Autoexec/Workspace):"
+  root "find /storage/emulated/0 -maxdepth 2 -type d \( -iname 'autoexec*' -o -iname 'workspace' -o -iname 'scripts' \) 2>/dev/null | sed 's#/[^/]*\$##' | sort -u | head -20" 2>/dev/null
+  for p in "${APPS[@]}"; do
+    echo "--- $p ---"
+    echo "  exec detected by DENG: ${EXE[$p]:-none}"
+    echo "  external (/sdcard/Android/data/$p/files), dirs depth<=3:"
+    root "find '/storage/emulated/0/Android/data/$p/files' -maxdepth 3 -type d 2>/dev/null | sed 's#/storage/emulated/0/Android/data/$p/##' | head -40" 2>/dev/null
+    echo "  internal (/data/data/$p/files), dirs depth<=3:"
+    root "find '/data/data/$p/files' -maxdepth 3 -type d 2>/dev/null | sed 's#/data/data/$p/##' | head -40" 2>/dev/null
+    echo "  autoexec .lua found:"
+    root "find '/storage/emulated/0/Android/data/$p' '/data/data/$p' -maxdepth 5 -type f -iname '*.lua' -ipath '*autoexec*' 2>/dev/null | head -20" 2>/dev/null
+  done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
   echo "as root:"; root "ps -A -o PID,PPID,USER,RSS,ETIME,ARGS 2>/dev/null | grep -E 'code616|monitor-loop|com.moons' | grep -v grep" 2>/dev/null | head -n 30
