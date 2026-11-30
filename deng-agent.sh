@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-2"
-AGENT_LABEL="v2.0"
+AGENT_VERSION="2026.12.01-3"
+AGENT_LABEL="v2.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -210,8 +210,8 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -361,7 +361,10 @@ raise_others(){ local p; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] && contin
   root "pidof '$p'" >/dev/null 2>&1 && root "monkey -p '$p' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; done; return 0; }
 # The heartbeat script is installed by the Termux tool; ask it to (re)install it in every clone (Delta and Arceus X),
 # so it does not depend on which Start was pressed. Only tools that know --hb-sync (caps hbsync:1) are asked.
-hb_install(){ [ -f "$TOOL" ] || return 0; [ "$(cfg_num HB 1)" = 1 ] || return 0
+hb_install(){ [ -f "$TOOL" ] || return 0
+  # disconnect detection off: the low memory script is still installed, once per tool version
+  if [ "$(cfg_num HB 1)" != 1 ]; then local l; l=$(cksum < "$TOOL" 2>/dev/null)
+    [ "$l" != "${LITE_SUM:-}" ] && { LITE_SUM=$l; timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1; }; return 0; fi
   local s; s=$(cksum < "$TOOL" 2>/dev/null)
   if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
   [ "$HBC_OK" = 1 ] && timeout 40 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
@@ -526,6 +529,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 300; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1
+                  # low memory mode: write the new choice into every clone now (their script reads it every 5 s)
+                  [ -f "$TOOL" ] && timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1
                   # Auto Start needs DENG to open with Termux: make sure that is on as well
                   od=$(jq -r '.opendeng // empty' <<<"$pl"); [ "$(cfg_num AUTOSTART 0)" = 1 ] && od=1
                   if [ "$od" = 1 ]; then rm -f "$HOME/.deng/noauto"; [ -f "$HOME/.deng/deng-launch.sh" ] && bash "$HOME/.deng/deng-launch.sh" --autostart-install >/dev/null 2>&1 </dev/null
@@ -540,7 +546,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                   printf '%s %s\n' "$wa" "$wt" > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
     get_logs) # a full diagnostic report for the website (Control Panel > Log); sent from a file: too big for one argument
               n=$(jq -r '.req // 0' <<<"$pl"); out="$BASE/.diag.$$"
-              diag_report 2>&1 | tr -d '\r' | diag_mask | head -c 250000 > "$out"
+              diag_report 2>&1 | tr -d '\r' | diag_mask | head -c 340000 > "$out"
               jq -Rs --argjson r "${n:-0}" '{req:$r,text:.}' < "$out" > "$out.json"
               n=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$out.json" "$SERVER/api/device/logs" 2>/dev/null)
               p=$(wc -c < "$out" 2>/dev/null); rm -f "$out" "$out.json"
@@ -695,10 +701,15 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo; echo "===== CONFIG ====="
   cat "$C616_CFG" 2>/dev/null
   echo "pkg_links:"; cat "$PKG_LINKS" 2>/dev/null
-  echo; echo "===== AGENT LOG (last 250 lines) ====="
-  tail -n 250 "$BASE/agent.log" 2>/dev/null
-  echo; echo "===== MONITOR LOG (last 250 lines) ====="
-  tail -n 250 "$L/monitor.log" 2>/dev/null
+  local KEY='monitor|Monitor|restart|update|Update|key|Key|licen|error|Error|fail|gagal|Gagal|dijeda|offline|session|HTTP [45]|killed|stopped|Dihentikan|aktif|PID'
+  echo; echo "===== AGENT LOG: key events, whole file ($(wc -l < "$BASE/agent.log" 2>/dev/null || echo 0) lines) ====="
+  grep -E "$KEY" "$BASE/agent.log" 2>/dev/null | grep -v '→ get_logs' | tail -n 400
+  echo; echo "===== MONITOR LOG: key events, whole file ($(wc -l < "$L/monitor.log" 2>/dev/null || echo 0) lines) ====="
+  grep -E "$KEY" "$L/monitor.log" 2>/dev/null | tail -n 400
+  echo; echo "===== AGENT LOG (last 1000 lines) ====="
+  tail -n 1000 "$BASE/agent.log" 2>/dev/null
+  echo; echo "===== MONITOR LOG (last 1000 lines) ====="
+  tail -n 1000 "$L/monitor.log" 2>/dev/null
   echo; echo "===== ANDROID: kills and crashes (logcat, newest last) ====="
   root "logcat -d -b events -t 5000 2>/dev/null" 2>/dev/null | grep -E 'am_kill|am_proc_died|am_crash|am_anr|am_low_memory' | grep -iE 'termux|moons|roblox' | tail -n 80
   root "logcat -d -b main,system -t 8000 2>/dev/null" 2>/dev/null | grep -iE 'lowmemorykiller|lmkd|kill.*(termux|moons)' | tail -n 40
