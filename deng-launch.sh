@@ -311,8 +311,8 @@ menu(){
         1) key_wall || continue; DENG_TOP=1 bash "$CODE616" --config ;;
         2) key_wall || continue; DENG_TOP=1 bash "$CODE616" --start ;;
         3) bind_key ;;
-        4) export_cfg ;;
-        5) import_cfg ;;
+        4) key_wall || continue; export_cfg ;;
+        5) key_wall || continue; import_cfg ;;
         6) update_all ;;
         7) autostart_toggle ;;
         8) logout_ask ;;
@@ -332,8 +332,8 @@ menu(){
       case "$c" in
         1) key_wall || continue; tool_ready || continue; bash "$CODE616" ;;
         2) bind_key ;;
-        3) export_cfg ;;
-        4) import_cfg ;;
+        3) key_wall || continue; export_cfg ;;
+        4) key_wall || continue; import_cfg ;;
         5) autostart_toggle ;;
         6) logout_ask ;;
         0) exit 0 ;;

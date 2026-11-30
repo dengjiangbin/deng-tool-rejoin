@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-15"
-AGENT_LABEL="v1.6"
+AGENT_VERSION="2026.11.30-16"
+AGENT_LABEL="v1.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -664,6 +664,15 @@ worker(){
 # the old copy; the new one is used the next time it starts.
 TOOL="$HOME/code616.sh"; TOOL_URL="${SELF_URL%/*}/code616.sh"
 tool_ver(){ sed -n 's/^CODE616_VERSION="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
+# A monitor that runs older code than the tool file on disk (the tool was just updated) is restarted on the new code,
+# watching the same packages, so every phone runs the current key check. Monitors before v0.9 write no version: restarted too.
+mon_fresh(){ local d="${C616_CFG%/*}/monitor.lock" p v tv
+  p=$(cat "$d/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 0
+  tv=$(tool_ver); [ -n "$tv" ] || return 0
+  v=$(cat "$d/ver" 2>/dev/null); [ "$v" = "$tv" ] && return 0
+  say "Monitor runs older code (${v:-before v0.9}); restarting it on $tv"
+  kill -TERM "$p" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+  timeout 30 bash "$TOOL" --resume-quiet >/dev/null 2>&1 </dev/null; true; }
 tool_label(){ sed -n 's/^CODE616_LABEL="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
 # Download the newest copy: GitHub raw first, then GitHub's API (never served from a cache, so a release
 # minutes old is there too), then the website's copy. An older or equal copy is never installed.
@@ -737,6 +746,7 @@ loop(){
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 0 ]; then
+      mon_fresh
       scan_key; scan_users
       [ -s "$REMOTE" ] && sync_now "$(cat "$REMOTE")"
       scan_scripts
