@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-5"
-AGENT_LABEL="v2.3"
+AGENT_VERSION="2026.12.01-6"
+AGENT_LABEL="v2.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -293,11 +293,19 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
       if [ "$st" = ingame ] || [ "$st" = idle ] || [ $((now-ot)) -gt 900 ] || [ -f "$OFFD/$pkg" ]; then rm -f "$of"
       elif [ "$st" = joining ] || { [ "$st" = standby ] && [ "$mon" = true ]; }; then st=rejoining; fi
     fi
+    # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
+    of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,off:$off}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon}'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
 }
+# Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
+# tells the owner once (it remembers which ones it has seen).
+trips_json(){ local d="${C616_CFG%/*}/trip" f out='' now; now=$(date +%s); [ -d "$d" ] || { echo '[]'; return; }
+  for f in "$d"/*.json; do [ -f "$f" ] || continue
+    if [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -gt 7200 ]; then rm -f "$f"; continue; fi
+    jq -ce . "$f" >/dev/null 2>&1 && out+="$(jq -c . "$f"),"; done; echo "[${out%,}]"; }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
 probe_sys(){
@@ -360,8 +368,12 @@ mon_for(){ local p; [ "$(mon_on)" = true ] && return 0; [ -f "$TOOL" ] || return
   for p in "${APPS[@]}"; do [ "$p" = "$1" ] && continue; root "pidof '$p'" >/dev/null 2>&1 || off_mark "$p"; done
   timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1; true; }
 busy_mark(){ mkdir -p "${C616_CFG%/*}/busy" "${C616_CFG%/*}/opened" && : > "${C616_CFG%/*}/busy/$1" && : > "${C616_CFG%/*}/opened/$1"; }
+# same as the Termux tool: only Roblox's cache folders (the login, account and scripts stay); the website shows "Clearing cache"
+clear_cache(){ local d="${C616_CFG%/*}/cc"; allowed "$1" || return 0; mkdir -p "$d" && : > "$d/$1"
+  root "rm -rf /data/data/$1/cache/* /data/data/$1/code_cache/* /storage/emulated/0/Android/data/$1/cache/* 2>/dev/null; true" >/dev/null 2>&1
+  sleep 2; rm -f "$d/$1"; return 0; }
 rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_install
-  root "am force-stop '$1'" >/dev/null 2>&1; sleep 2
+  root "am force-stop '$1'" >/dev/null 2>&1; sleep 2; clear_cache "$1"
   grid_slot "$1"; mark_starting "$1"; termux_front; sleep 1   # Termux up first, so the clone opens on top of it (not minimised behind it)
   # open it the normal way first so it takes its grid slot (a link launch skips the window settings), then hand it the link
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || return 1
@@ -529,7 +541,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     rejoin_all) DELAY=$(clone_delay); local n=0
                for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
-    start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
+    start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
+               [ -n "$url" ] || { busy_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 2; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
