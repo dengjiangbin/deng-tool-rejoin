@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-16"
-AGENT_LABEL="v1.7"
+AGENT_VERSION="2026.11.30-17"
+AGENT_LABEL="v1.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -76,13 +76,13 @@ to_weblink(){
   if [[ "$1" =~ ^roblox://placeId=([0-9]+)\&linkCode=(.+)$ ]]; then printf 'https://www.roblox.com/games/%s?privateServerLinkCode=%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   elif [[ "$1" =~ ^roblox://navigation/share_links\?code=([^&]+) ]]; then printf 'https://www.roblox.com/share?code=%s&type=Server' "${BASH_REMATCH[1]}"; fi
 }
-# Canonical form: "ps|<deeplink>", "pj|<place>|<job>" or "" (not set).
+# Canonical form: "ps|<deeplink>", "pj|<place>|<job>" ("pj|<place>|" = any public server of that game) or "" (not set).
 local_target(){ local u p j; u=$(cfg_get PS_URL); p=$(cfg_get PLACE_ID); j=$(cfg_get JOB_ID)
   if ps_valid "$u"; then printf 'ps|%s' "$u"
-  elif [[ "$p" =~ ^[0-9]{1,20}$ && "$j" =~ ^[a-fA-F0-9-]{8,64}$ ]]; then printf 'pj|%s|%s' "$p" "$j"; fi; }
+  elif [[ "$p" =~ ^[0-9]{1,20}$ && ( -z "$j" || "$j" =~ ^[a-fA-F0-9-]{8,64}$ ) ]]; then printf 'pj|%s|%s' "$p" "$j"; fi; }
 remote_target(){ local u p j d; u=$(jq -r '.target.url // empty' <<<"$1"); p=$(jq -r '.target.place // empty' <<<"$1"); j=$(jq -r '.target.job // empty' <<<"$1")
   if [ -n "$u" ]; then d=$(to_deeplink "$u") && printf 'ps|%s' "$d"
-  elif [ -n "$p" ] && [ -n "$j" ]; then printf 'pj|%s|%s' "$p" "$j"; fi; }
+  elif [[ "$p" =~ ^[0-9]{1,20}$ && ( -z "$j" || "$j" =~ ^[a-fA-F0-9-]{8,64}$ ) ]]; then printf 'pj|%s|%s' "$p" "$j"; fi; }
 apply_target(){ case "$1" in
     ps\|*) cfg_set PS_URL "${1#ps|}";;
     pj\|*) local r=${1#pj|}; cfg_set PS_URL '' PLACE_ID "${r%%|*}" JOB_ID "${r#*|}";;
@@ -352,7 +352,7 @@ hb_install(){ [ -f "$TOOL" ] || return 0; [ "$(cfg_num HB 1)" = 1 ] || return 0
   local s; s=$(cksum < "$TOOL" 2>/dev/null)
   if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
   [ "$HBC_OK" = 1 ] && timeout 40 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
-canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}";; esac; }
+canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; if [ -n "${r#*|}" ]; then printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}"; else printf 'roblox://experiences/start?placeId=%s' "${r%%|*}"; fi;; esac; }
 target_url(){ canon_url "$(local_target)"; }
 # Links set per package on the website ("<pkg> <canonical target>" per line), shared with code616.
 PKG_LINKS="${C616_CFG%/*}/pkg_links"
