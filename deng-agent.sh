@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-3"
-AGENT_LABEL="v2.1"
+AGENT_VERSION="2026.12.01-4"
+AGENT_LABEL="v2.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -152,7 +152,11 @@ api(){ # api METHOD PATH [json]  -> sets globals RESP (body) and HTTP (status)
 # Hardware ID of this cloud phone (needs root). A hash of identifiers that stay the same
 # across reboots and Termux reinstalls; the raw values never leave the device.
 deng_hwid(){
-  local idf=/data/local/.deng_hwid seed parts
+  local idf=/data/local/.deng_hwid seed parts pin
+  # pinned: the ID this phone joined with, written back by the server. Recalculating can come out different when
+  # Android is short on memory (settings get fails), and then the monitor's key check would say "no key".
+  pin=$(su -c "cat /data/local/.deng_hwid_pin 2>/dev/null" 2>/dev/null | tr -cd 'a-f0-9' | head -c 64)
+  [ ${#pin} -eq 64 ] && { printf '%s' "$pin"; return 0; }
   seed=$(su -c "cat $idf 2>/dev/null" 2>/dev/null | tr -cd 'a-f0-9' | head -c 32)
   if [ ${#seed} -ne 32 ]; then
     seed=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -162,6 +166,16 @@ deng_hwid(){
   [ ${#seed} -eq 32 ] || return 1
   parts=$(su -c "settings get secure android_id; getprop ro.serialno; getprop ro.boot.serialno; getprop ro.product.model; getprop ro.build.fingerprint; getprop | grep -iE 'pad[._]?code|instance[._]?id|vm[._]?id' | sort" 2>/dev/null | tr -d '\r')
   printf 'deng1|%s|%s' "$seed" "$parts" | sha256sum | cut -c1-64
+}
+# keep the server's ID for this phone in a root file, so the agent and the monitor always send the same one
+hw_pin(){
+  local h; [ "$HTTP" = 200 ] || return 0
+  h=$(jq -r '.hwid // empty' <<<"$1" 2>/dev/null | tr -cd 'a-f0-9'); [ ${#h} -eq 64 ] || return 0
+  [ "$h" = "${HW_PIN:-}" ] && return 0
+  if [ "$(su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | tr -cd 'a-f0-9')" != "$h" ]; then
+    su -c "printf %s $h > /data/local/.deng_hwid_pin && chmod 600 /data/local/.deng_hwid_pin" >/dev/null 2>&1 && say "Phone ID pinned (${h:0:10})"
+  fi
+  HW_PIN=$h
 }
 device_name(){
   local cand id4 n
@@ -686,6 +700,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   df -h /data 2>/dev/null | tail -n 1
   echo; echo "===== MONITOR ====="
   echo "running    : $(mon_on)   heal misses: ${MON_DEAD:-0}"
+  echo "hwid pin   : $(su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)  (from server: ${HW_PIN:0:10})"
   echo "mon_want   : $([ -f "$L/mon_want" ] && echo set || echo 'not set')   one-time check done: $([ -f "$L/.mon_want_v1" ] && echo yes || echo no)"
   echo "lock dir   : $(ls -la "$L/monitor.lock" 2>&1 | tr '\n' ' ')"
   for f in pid ver; do echo "lock $f   : $(cat "$L/monitor.lock/$f" 2>/dev/null || echo -)"; done
@@ -833,6 +848,7 @@ loop(){
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
     fi
+    hw_pin "$body"
     if [ "$HTTP" = 200 ] && [ "$(jq -r '.licensed' <<<"$body")" = false ]; then
       [ "${NOKEY:-0}" = 1 ] || say 'No active key on this cloud phone. Bind a key on the website (Key Panel).'
       NOKEY=1; LAST_REV=-1
