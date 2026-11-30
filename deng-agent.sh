@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.11.30-14"
-AGENT_LABEL="v1.5"
+AGENT_VERSION="2026.11.30-15"
+AGENT_LABEL="v1.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -243,7 +243,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A/Workspace" "$A/workspace" -maxdepth 1 -
   done
   raw=$(root "$rs$one" 2>/dev/null)
   # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
-  idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=600
+  idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=300
   local mon; mon=$(mon_on)
   while read -r pkg r oom kb ps mt w _t x y _; do
     [ -n "$pkg" ] || continue
