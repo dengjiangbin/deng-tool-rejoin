@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-1"
-AGENT_LABEL="v1.9"
+AGENT_VERSION="2026.12.01-2"
+AGENT_LABEL="v2.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -24,7 +24,7 @@ POLL=5
 SERVER=""; DEVICE_TOKEN=""; DEVICE_ID=""; NAME=""
 TARGET_URL=""; TARGET_PLACE=""; TARGET_JOB=""; DELAY=20
 
-say(){ printf '%s\n' "$*"; }
+say(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*"; }   # every log line with its time (Control Panel > Log)
 need(){ command -v "$1" >/dev/null 2>&1 || { say "Missing $1 — run: pkg install $2"; exit 1; }; }
 need curl curl; need jq jq
 
@@ -538,6 +538,13 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                   local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
                   [[ "$wa" =~ ^[0-9.]+-[0-9]+$ ]] || wa=-; [[ "$wt" =~ ^[0-9.]+-[0-9]+$ ]] || wt=-
                   printf '%s %s\n' "$wa" "$wt" > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
+    get_logs) # a full diagnostic report for the website (Control Panel > Log); sent from a file: too big for one argument
+              n=$(jq -r '.req // 0' <<<"$pl"); out="$BASE/.diag.$$"
+              diag_report 2>&1 | tr -d '\r' | diag_mask | head -c 250000 > "$out"
+              jq -Rs --argjson r "${n:-0}" '{req:$r,text:.}' < "$out" > "$out.json"
+              n=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$out.json" "$SERVER/api/device/logs" 2>/dev/null)
+              p=$(wc -c < "$out" 2>/dev/null); rm -f "$out" "$out.json"
+              if [ "$n" = 200 ]; then echo "report sent (${p:-0} bytes)"; else echo "report upload failed (HTTP ${n:-000})"; ok=0; fi;;
     *) echo "unknown action"; return 1;;
   esac
   [ "$ok" = 1 ]
@@ -654,6 +661,49 @@ pull_and_sync(){ api GET /api/device/config; [ "$HTTP" = 200 ] || return 1
   # tell the website right away that this change is in place (its progress bar waits for this)
   api POST /api/device/heartbeat "$(jq -nc --argjson s "$(probe_status)" '{status:$s}')" >/dev/null 2>&1 || true; }
 
+# ---------- diagnostic report (website: Control Panel > Log) ----------
+# Everything needed to see why a phone misbehaves, in one text: versions, memory, monitor lock, clones, config,
+# the last agent and monitor log lines and Android's own kill/crash events. Secrets are hidden before it leaves.
+diag_mask(){ sed -E -e 's/(Bearer |TOKEN=|[Tt]oken[":= ]+)[A-Za-z0-9._-]{8,}/\1<hidden>/g' -e 's/(code=|linkCode=)[A-Za-z0-9_-]+/\1<hidden>/g' -e 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{26,}/\1…/g'; }
+diag_report(){ local L="${C616_CFG%/*}" p f
+  echo "===== DENG diagnostic report ====="
+  echo "phone time : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+  echo "phone up   : $(awk '{printf "%dh %dm", $1/3600, ($1%3600)/60}' /proc/uptime 2>/dev/null)"
+  echo "agent      : ${AGENT_LABEL:-?} ($AGENT_VERSION), pid $$, worker ${WORKER:-?}"
+  echo "termux tool: $(tool_label) ($(tool_ver)), $([ -f "$TOOL" ] && echo "file present" || echo "FILE MISSING") $TOOL"
+  echo "server     : $SERVER, last heartbeat HTTP ${HTTP:-?}, no key: ${NOKEY:-0}"
+  echo; echo "===== PHONE ====="
+  for p in ro.product.manufacturer ro.product.model ro.build.version.release ro.build.version.sdk ro.product.cpu.abi; do echo "$p = $(getprop "$p" 2>/dev/null)"; done
+  echo "termux     : ${TERMUX_VERSION:-?}, user $(id -un 2>/dev/null) ($(id -u 2>/dev/null)), root: $(root 'id -u' 2>/dev/null | head -1)"
+  grep -E '^(MemTotal|MemFree|MemAvailable|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
+  echo "load       : $(cat /proc/loadavg 2>/dev/null)"
+  df -h /data 2>/dev/null | tail -n 1
+  echo; echo "===== MONITOR ====="
+  echo "running    : $(mon_on)   heal misses: ${MON_DEAD:-0}"
+  echo "mon_want   : $([ -f "$L/mon_want" ] && echo set || echo 'not set')   one-time check done: $([ -f "$L/.mon_want_v1" ] && echo yes || echo no)"
+  echo "lock dir   : $(ls -la "$L/monitor.lock" 2>&1 | tr '\n' ' ')"
+  for f in pid ver; do echo "lock $f   : $(cat "$L/monitor.lock/$f" 2>/dev/null || echo -)"; done
+  p=$(cat "$L/monitor.lock/pid" 2>/dev/null)
+  [ -n "$p" ] && echo "pid $p     : alive=$(kill -0 "$p" 2>/dev/null && echo yes || echo no) cmd=$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null)"
+  for f in off rj busy opened; do echo "$f/ marks : $(ls "$L/$f" 2>/dev/null | tr '\n' ' ')"; done
+  echo; echo "===== CLONES ====="
+  for p in "${APPS[@]}"; do echo "$p  pid=$(root "pidof '$p'" 2>/dev/null | head -1)  off=$([ -f "$OFFD/$p" ] && echo yes || echo no)  link=$(pkg_target "$p" | cut -c1-60)"; done
+  echo "status: $(probe_status 2>/dev/null | jq -c 'del(.sys)' 2>/dev/null | cut -c1-4000)"
+  echo; echo "===== PROCESSES ====="
+  { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
+  echo "as root:"; root "ps -A -o PID,PPID,USER,RSS,ETIME,ARGS 2>/dev/null | grep -E 'code616|monitor-loop|com.moons' | grep -v grep" 2>/dev/null | head -n 30
+  echo; echo "===== CONFIG ====="
+  cat "$C616_CFG" 2>/dev/null
+  echo "pkg_links:"; cat "$PKG_LINKS" 2>/dev/null
+  echo; echo "===== AGENT LOG (last 250 lines) ====="
+  tail -n 250 "$BASE/agent.log" 2>/dev/null
+  echo; echo "===== MONITOR LOG (last 250 lines) ====="
+  tail -n 250 "$L/monitor.log" 2>/dev/null
+  echo; echo "===== ANDROID: kills and crashes (logcat, newest last) ====="
+  root "logcat -d -b events -t 5000 2>/dev/null" 2>/dev/null | grep -E 'am_kill|am_proc_died|am_crash|am_anr|am_low_memory' | grep -iE 'termux|moons|roblox' | tail -n 80
+  root "logcat -d -b main,system -t 8000 2>/dev/null" 2>/dev/null | grep -iE 'lowmemorykiller|lmkd|kill.*(termux|moons)' | tail -n 40
+  echo; echo "===== end ====="
+}
 # ---------- command worker ----------
 # Commands run here, one after another, so a long Start All never stops the heartbeat
 # (the website would otherwise show the cloud phone as offline mid-command).
@@ -774,7 +824,11 @@ loop(){
     fi
     if [ "$HTTP" = 200 ] && [ "$(jq -r '.licensed' <<<"$body")" = false ]; then
       [ "${NOKEY:-0}" = 1 ] || say 'No active key on this cloud phone. Bind a key on the website (Key Panel).'
-      NOKEY=1; LAST_REV=-1; sleep "$POLL"; continue
+      NOKEY=1; LAST_REV=-1
+      # no key: nothing runs, but a diagnostic report can still be asked for
+      while IFS= read -r c; do [ -n "$c" ] || continue; id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
+        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"; printf '%s\n' "$c" >&3; done < <(jq -c '.commands[]? | select(.action == "get_logs")' <<<"$body" 2>/dev/null)
+      sleep "$POLL"; continue
     fi
     NOKEY=0
     if [ $((tick % 6)) = 1 ]; then remove_reporter; fi
