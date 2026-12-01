@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-14"
-AGENT_LABEL="v3.1"
+AGENT_VERSION="2026.12.01-15"
+AGENT_LABEL="v3.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -443,7 +443,7 @@ resolve_sx(){ local f a
 # Shared Delta: some Delta builds keep ONE folder on the phone for every clone, /sdcard/Delta, with the same
 # inside as a per-clone Delta (Autoexecute, Workspace, Internals). It counts as real only when Delta itself made
 # Autoexecute or Workspace there (the Delta Key menu's shared cache creates just Internals/Cache, which is not proof).
-SD_DIR='/storage/emulated/0/Delta'; SD_NAME='Delta Shared'; SD_AUTO="$SD_DIR/Autoexecute"; SD_ON=0
+SD_DIR='/storage/emulated/0/Delta'; SD_NAME='Delta'; SD_AUTO="$SD_DIR/Autoexecute"; SD_ON=0
 resolve_sd() { local a
   a=$(root "[ -d '$SD_DIR' ] && [ ! -L '$SD_DIR' ] && find '$SD_DIR' -maxdepth 1 -type d \( -iname 'autoexec*' -o -iname workspace -o -iname scripts \) 2>/dev/null" 2>/dev/null)
   SD_ON=0; [ -n "$a" ] && SD_ON=1
