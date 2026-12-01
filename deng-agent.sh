@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-20"
-AGENT_LABEL="v3.7"
+AGENT_VERSION="2026.12.01-21"
+AGENT_LABEL="v3.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -347,7 +347,7 @@ grid_slot(){ [ -f "$HOME/code616.sh" ] || return 0; root "pidof '$1'" >/dev/null
 mark_starting(){ local f="$EXT_ROOT/$1/$HB_REL" d; d="${f%/*}"
   root "[ -d '$d' ] || exit 0; if [ -f '$f' ]; then printf 'ok %s start' \$(date +%s) > '$f'; else printf 'ok %s start' \$(date +%s) > '$f' && chown \$(stat -c %u:%g '$d') '$f'; fi" >/dev/null 2>&1; }
 open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"; cc_done "$1"
-  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; [ "$FRONTED" = 1 ] && raise_others "$1"; true; }
+  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; raise_others "$1"; true; }
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
 # The busy mark tells code616's monitor to leave this clone alone meanwhile (no double launch).
@@ -394,7 +394,7 @@ rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_insta
   cc_done "$1"
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || return 1
   local i; for i in $(seq 1 20); do root "pidof '$1'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
-  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; [ "$FRONTED" = 1 ] && raise_others "$1"; return $ok; }
+  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; raise_others "$1"; return $ok; }
 # Bring Termux up before a clone opens: the clone then lands on top and Termux stays open right behind it.
 termux_front(){ root "am start -n com.termux/com.termux.app.TermuxActivity" >/dev/null 2>&1 || true; }
 # Termux is kept alive by Android's memory rules (never picked to be closed), not by bringing its window up:
@@ -405,7 +405,8 @@ others_up(){ local p; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] && continue;
     root "pidof '$p'" >/dev/null 2>&1 && return 0; done; return 1; }
 # Termux comes up only when no other clone is open (nothing to push back); otherwise it is just protected
 FRONTED=0
-front_if_alone(){ termux_guard; FRONTED=0; others_up "$1" && return 0; termux_front; FRONTED=1; sleep 1; }
+# Closing a clone can bring Android's home screen up over the others: they are lifted back right away (nothing restarts)
+front_if_alone(){ termux_guard; FRONTED=0; if others_up "$1"; then raise_others "$1"; return 0; fi; termux_front; FRONTED=1; sleep 1; }
 # Termux stays visible behind the clones: after Termux is brought up, lift every other running clone back on top
 # (a launcher tap on a running app only brings its window forward, nothing restarts).
 raise_others(){ local p list=''; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] && continue; [ -f "$OFFD/$p" ] && continue; list+="$p "; done
@@ -624,7 +625,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
-               sleep 1; termux_guard; others_up "$pkg" || termux_front   # the other clones keep their place on screen
+               sleep 1; termux_guard; if others_up "$pkg"; then raise_others "$pkg"; else termux_front; fi   # the other clones back on top, Termux stays put
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
     rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"; rj_mark "$pkg"
                rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
