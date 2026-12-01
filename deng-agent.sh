@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-12"
-AGENT_LABEL="v2.9"
+AGENT_VERSION="2026.12.01-13"
+AGENT_LABEL="v3.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -247,11 +247,13 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
   if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 60 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
-  for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}
-    if [ "${EXE[$pkg]:-}" = arceus ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$ARX_DIR' N=code616_hb_$u.txt; one
+  local sdir
+  for pkg in "${APPS[@]}"; do u=$(user_of "$pkg"); sdir=''
+    case "${EXE[$pkg]:-}" in arceus) sdir=$ARX_DIR;; sdelta) sdir=$SD_DIR;; esac   # shared folders: one file per Roblox user
+    if [ -n "$sdir" ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$sdir' N=code616_hb_$u.txt; one
 "
-    elif [ "${EXE[$pkg]:-}" = arceus ]; then one+="P=$pkg F= A='$ARX_DIR' N=code616_hb.txt; one
-"   # username unknown: the shared file (exact when one Arceus X clone runs)
+    elif [ -n "$sdir" ]; then one+="P=$pkg F= A='$sdir' N=code616_hb.txt; one
+"   # username unknown: the shared file (exact when one clone uses that folder)
     else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
 "; fi
   done
@@ -304,8 +306,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     fi
     # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
     of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
-    local exn=''; case "${EXE[$pkg]:-}" in delta) exn='Delta';; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "${EXE[$pkg]:-}" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off}')','
+    local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off}')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
@@ -429,29 +431,58 @@ EXT_ROOT=/storage/emulated/0/Android/data
 # Arceus X leaves that folder empty and keeps one shared folder on the phone for all its clones.
 ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"
 # Shared-folder executors (one folder on /sdcard for all clones, like Arceus X). The first one present wins; its
-# name is shown on the sticker and its own Autoexec folder gets the heartbeat. Delta (per clone, gloop/external) is
-# handled separately and always takes priority for a clone that has it. Order = how DENG prefers them when several exist.
-SX_FOLDERS='"Arceus X" Fluxus Delta Hydrogen Codex Cryptic Evon Krnl Trigon Vega Solara Wave Swift Nihon Electron Potassium'
+# name is shown on the sticker and its own Autoexec folder gets the heartbeat. Delta is handled on its own: per clone
+# (gloop/external) or shared (/sdcard/Delta, "Delta Shared"), which both count as Delta for keys and scripts. Order = how DENG prefers them when several exist.
+SX_FOLDERS='"Arceus X" Fluxus Hydrogen Codex Cryptic Evon Krnl Trigon Vega Solara Wave Swift Nihon Electron Potassium'
 resolve_sx(){ local f a
   f=$(root "for d in $SX_FOLDERS; do [ -d \"/storage/emulated/0/\$d\" ] && { printf '%s\n' \"\$d\"; break; }; done" 2>/dev/null | head -1)
   if [ -n "$f" ]; then ARX_DIR="/storage/emulated/0/$f"; ARX_NAME="$f"
     a=$(root "find '$ARX_DIR' -maxdepth 1 -type d -iname 'autoexec*' 2>/dev/null | head -1" 2>/dev/null)
     ARX_AUTO="${a:-$ARX_DIR/Autoexec}"
   else ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"; fi; }
+# Shared Delta: some Delta builds keep ONE folder on the phone for every clone, /sdcard/Delta, with the same
+# inside as a per-clone Delta (Autoexecute, Workspace, Internals). It counts as real only when Delta itself made
+# Autoexecute or Workspace there (the Delta Key menu's shared cache creates just Internals/Cache, which is not proof).
+SD_DIR='/storage/emulated/0/Delta'; SD_NAME='Delta Shared'; SD_AUTO="$SD_DIR/Autoexecute"; SD_ON=0
+resolve_sd() { local a
+  a=$(root "[ -d '$SD_DIR' ] && [ ! -L '$SD_DIR' ] && find '$SD_DIR' -maxdepth 1 -type d \( -iname 'autoexec*' -o -iname workspace -o -iname scripts \) 2>/dev/null" 2>/dev/null)
+  SD_ON=0; [ -n "$a" ] && SD_ON=1
+  SD_AUTO=$(printf '%s\n' "$a" | grep -i '/autoexec[^/]*$' | head -1); SD_AUTO=${SD_AUTO:-$SD_DIR/Autoexecute}; return 0; }
+# Which executor each clone really uses: delta (own folder), sdelta (shared /sdcard/Delta) or arceus (other shared
+# folder). The freshest heartbeat decides (each clone writes code616_hb_<user>.txt); with none yet, the folders do:
+# a non-empty own folder = Delta, else shared Delta, else the other shared executor. One root call for all clones.
+EXEC_RS='mt(){ for f in "$1/Workspace/$2" "$1/workspace/$2" "$1/$2"; do [ -f "$f" ] && { stat -c %Y "$f"; return; }; done; echo 0; }
+ax=0; [ -d "$AX" ] && ax=1
+for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
+  sep=0; [ -d "$e" ] && [ ! -L "$e" ] && [ -n "$(ls -A "$e" 2>/dev/null)" ] && sep=1
+  best=; bt=0
+  if [ $sep = 1 ]; then t=$(mt "$e" code616_hb.txt); [ "$t" -gt $bt ] && { best=delta; bt=$t; }; fi
+  if [ "$u" != - ]; then
+    if [ "$SDON" = 1 ]; then t=$(mt "$SD" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=sdelta; bt=$t; }; fi
+    if [ $ax = 1 ]; then t=$(mt "$AX" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=arceus; bt=$t; }; fi
+  fi
+  if [ -z "$best" ]; then if [ $sep = 1 ]; then best=delta; elif [ "$SDON" = 1 ]; then best=sdelta; elif [ $ax = 1 ]; then best=arceus; fi; fi
+  [ -n "$best" ] && echo "$p $best"
+done'
 declare -A EXE=()
-exec_map(){ local raw p e; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx
-  raw=$(root "a=0; [ -d '$ARX_DIR' ] && a=1; for p in ${APPS[*]}; do if [ -d $EXT_ROOT/\$p/files/gloop/external ]; then echo \"\$p delta\"; elif [ \$a = 1 ]; then echo \"\$p arceus\"; fi; done" 2>/dev/null)
+user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print $2; exit}' "${C616_CFG%/*}/rbx_users" 2>/dev/null); printf '%s' "$u"; }
+exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
+  for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
+  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='$ARX_DIR'; EXT='$EXT_ROOT'; PAIRS='$pairs'; $EXEC_RS" 2>/dev/null)
   while read -r p e; do [ -n "$p" ] && EXE[$p]=$e; done <<< "$raw"; }
-script_dirs(){ # prints every script folder: one per Delta clone, plus the shared Arceus X folder once
-  resolve_sx
-  local p ext dir owner arx=0
-  for p in "${APPS[@]}"; do ext="$EXT_ROOT/$p/files/gloop/external"; dir="$ext/Autoexecute"
+script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
+  exec_map
+  local p ext dir owner arx=0 sdl=0
+  for p in "${APPS[@]}"; do
+    case "${EXE[$p]:-}" in sdelta) sdl=1; continue;; arceus) arx=1; continue;; delta) ;; *) continue;; esac
+    ext="$EXT_ROOT/$p/files/gloop/external"; dir="$ext/Autoexecute"
     if root "test -d '$dir' && test ! -L '$dir'" >/dev/null 2>&1; then printf '%s\n' "$dir"
     elif root "test -d '$ext' && test ! -L '$ext' && mkdir '$dir'" >/dev/null 2>&1; then
       owner=$(root "stat -c '%u:%g' '$ext'" 2>/dev/null); [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] && root "chown '$owner' '$dir'" >/dev/null 2>&1
       printf '%s\n' "$dir"
-    elif root "test -d '$ARX_DIR' && test ! -L '$ARX_DIR'" >/dev/null 2>&1; then arx=1; fi
+    fi
   done
+  [ "$sdl" = 1 ] && root "test -d '$SD_AUTO' || mkdir '$SD_AUTO'" >/dev/null 2>&1 && printf '%s\n' "$SD_AUTO"
   [ "$arx" = 1 ] && root "test -d '$ARX_AUTO' || mkdir '$ARX_AUTO'" >/dev/null 2>&1 && printf '%s\n' "$ARX_AUTO"
   return 0; }
 script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
@@ -512,14 +543,19 @@ write_key(){ # key mode [pkg]
   [[ "$key" =~ ^[A-Za-z0-9._=-]{1,512}$ ]] || { echo 'invalid key'; return 1; }
   exec_map
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue; [ -z "$only" ] || [ "$p" = "$only" ] && targets+=("$p"); done
-  [ ${#targets[@]} -gt 0 ] || { echo 'no Delta clones (Arceus X needs no key)'; return 1; }
+  [ ${#targets[@]} -gt 0 ] || { echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
   kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" )
   for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; was+=("$p"); }; done
   [ ${#was[@]} -gt 0 ] && sleep 2
-  if [ "$mode" = shared ] && [ -z "$only" ]; then
+  local sdk=0
+  for p in "${targets[@]}"; do [ "${EXE[$p]:-}" = sdelta ] && sdk=1; done
+  if { [ "$mode" = shared ] && [ -z "$only" ]; } || { [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ]; }; then
     put_key_file /storage/emulated/0/Delta/Internals/Cache/license "$kt" "$key" create && ok=1 || bad=1
   else
-    for p in "${targets[@]}"; do okc=0
+    # Delta Shared clones have no own folder: they all read the one shared key (never create a per-clone folder for them,
+    # that would make the clone look like a per-clone Delta)
+    [ $sdk = 1 ] && { put_key_file /storage/emulated/0/Delta/Internals/Cache/license "$kt" "$key" create && ok=$((ok+1)) || bad=$((bad+1)); }
+    for p in "${targets[@]}"; do okc=0; [ "${EXE[$p]:-}" = sdelta ] && continue
       put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" "$kt" "$key" create && okc=1
       while IFS= read -r f; do [ -n "$f" ] || continue
         [ "$f" = "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" ] && continue
@@ -748,6 +784,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   # Which executors DENG knows: Delta (per clone, files/gloop/external) and Arceus X (shared /sdcard/Arceus X).
   # This maps what is ACTUALLY on the phone so we can recognise other executors and add support for them.
   declare -A EXE=(); exec_map >/dev/null 2>&1 || true
+  echo "shared Delta: $SD_DIR  real=$SD_ON  autoexec=$SD_AUTO"
+  root "ls -la '$SD_DIR' '$SD_DIR/Workspace' '$SD_DIR/workspace' '$SD_AUTO' 2>/dev/null | head -60" 2>/dev/null
   echo "shared folders on /sdcard (known executors):"
   local ex p; for ex in 'Arceus X' 'ArceusX' 'Delta' 'Fluxus' 'Hydrogen' 'Codex' 'Cryptic' 'Evon' 'Krnl' 'Trigon' 'Vega' 'Solara' 'Wave' 'Swift' 'Nihon' 'Electron' 'Potassium' 'Delta X'; do
     root "test -d '/storage/emulated/0/$ex'" >/dev/null 2>&1 && echo "  [yes] /sdcard/$ex"
