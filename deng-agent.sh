@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-24"
-AGENT_LABEL="v4.1"
+AGENT_VERSION="2026.12.02-1"
+AGENT_LABEL="v4.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -831,6 +831,7 @@ pull_and_sync(){ api GET /api/device/config; [ "$HTTP" = 200 ] || return 1
 # the last agent and monitor log lines and Android's own kill/crash events. Secrets are hidden before it leaves.
 diag_mask(){ sed -E -e 's/(Bearer |TOKEN=|[Tt]oken[":= ]+)[A-Za-z0-9._-]{8,}/\1<hidden>/g' -e 's/(code=|linkCode=)[A-Za-z0-9_-]+/\1<hidden>/g' -e 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{26,}/\1…/g'; }
 diag_report(){ local L="${C616_CFG%/*}" p f
+  root(){ timeout 25 su -c "$1"; }   # inside the report only: a busy phone can not hold it up
   echo "===== DENG diagnostic report ====="
   echo "phone time : $(date '+%Y-%m-%d %H:%M:%S %Z')"
   echo "phone up   : $(awk '{printf "%dh %dm", $1/3600, ($1%3600)/60}' /proc/uptime 2>/dev/null)"
@@ -845,7 +846,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   df -h /data 2>/dev/null | tail -n 1
   echo; echo "===== MONITOR ====="
   echo "running    : $(mon_on)   heal misses: ${MON_DEAD:-0}"
-  echo "hwid pin   : $(su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)"
+  echo "hwid pin   : $(timeout 25 su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)"
   echo "mon_want   : $([ -f "$L/mon_want" ] && echo set || echo 'not set')   one-time check done: $([ -f "$L/.mon_want_v1" ] && echo yes || echo no)"
   echo "lock dir   : $(ls -la "$L/monitor.lock" 2>&1 | tr '\n' ' ')"
   for f in pid ver; do echo "lock $f   : $(cat "$L/monitor.lock/$f" 2>/dev/null || echo -)"; done
@@ -935,12 +936,26 @@ worker(){
       say "→ $act (#$id) skipped: a newer Start/Stop came in"
       api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"replaced by a newer command"}')"; continue; fi
     say "→ $act (#$id)"
-    : > "$BASE/.cmd_at"
+    : > "$BASE/.cmd_at"; printf '%s %s %s\n' "$(date +%s)" "$id" "$act" > "$BASE/.wbusy"
     res=$(run_command "$act" "$pl"); rc=$?
-    : > "$BASE/.cmd_at"
+    rm -f "$BASE/.wbusy"; : > "$BASE/.cmd_at"
     [ "$act" = set_key ] && : > "$BASE/.rescan"      # main loop re-reads key status right away
     api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
   done
+}
+
+# A command that has run for 30 minutes is stuck (a hung su, a frozen app): end it and start a fresh worker,
+# so the commands after it are not held up for good.
+tree_of(){ local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree_of "$c"; done; echo "$1"; }   # a process and everything under it
+worker_guard(){ local t wid wact
+  [ -f "$BASE/.wbusy" ] || return 0
+  read -r t wid wact < "$BASE/.wbusy" 2>/dev/null; [[ "$t" =~ ^[0-9]+$ ]] || { rm -f "$BASE/.wbusy"; return 0; }
+  [ $(( $(date +%s) - t )) -gt 1800 ] || return 0
+  say "→ $wact (#$wid) stuck for 30 minutes; ending it"
+  local all; all=$(tree_of "$WORKER"); kill -TERM $all 2>/dev/null; sleep 1; kill -KILL $all 2>/dev/null
+  rm -f "$BASE/.wbusy"
+  [[ "$wid" =~ ^[0-9]+$ ]] && api POST /api/device/ack "$(jq -nc --argjson id "$wid" '{id:$id,ok:false,result:"stopped: took longer than 30 minutes"}')"
+  worker < "$BASE/cmd.fifo" & WORKER=$!
 }
 
 # ---------- self-update ----------
@@ -1032,6 +1047,7 @@ loop(){
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 3 ]; then mon_heal; fi
+    worker_guard
     if [ $((tick % 6)) = 0 ]; then
       mon_fresh
       scan_key; scan_users
@@ -1070,7 +1086,11 @@ loop(){
         id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
         SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"
         act=$(jq -r '.action' <<<"$c")
-        if [ "$act" = stop_all ] || [ "$act" = stop_clone ]; then
+        if [ "$act" = get_logs ] || [ "$act" = update_agent ]; then
+          # never queued behind a long Start: a report and an update request run right away, on their own
+          ( say "→ $act (#$id)"; pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?
+            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+        elif [ "$act" = stop_all ] || [ "$act" = stop_clone ]; then
           # a Stop does not wait behind a Start: it cuts the Start off (whole phone) and runs right away
           ( [ "$act" = stop_all ] && start_cut; : > "$BASE/.cmd_at"; load_conf; load_apps; say "→ $act (#$id)"
             pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?; : > "$BASE/.cmd_at"
