@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-15"
-AGENT_LABEL="v3.2"
+AGENT_VERSION="2026.12.01-16"
+AGENT_LABEL="v3.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -690,10 +690,16 @@ scan_users(){ local raw pkg u
   { for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done; } > "$f.$$" && { cmp -s "$f.$$" "$f" && rm -f "$f.$$" || mv -f "$f.$$" "$f"; }
 }
 
-# The "different server" auto-rejoin was removed (it caused chaos). Clean up what it left in each clone.
-remove_reporter(){ [ -f "$BASE/.srv_gone" ] && return 0; local dir
-  while IFS= read -r dir; do [ -n "$dir" ] && root "rm -f '$dir/deng_srv.lua' '${dir%/Autoexecute}/Workspace/deng_srv.txt'" >/dev/null 2>&1; done < <(script_dirs)
-  : > "$BASE/.srv_gone"; }
+# Old DENG files that no longer do anything are removed from every clone (checked again now and then, so a file that
+# comes back, e.g. with an imported setup, goes too): the "different server" reporter (removed, it caused chaos) and the
+# heartbeat of the very first agent. Only these exact DENG file names; nothing of the user is touched.
+remove_reporter(){ local dir cmd='' p
+  while IFS= read -r dir; do [ -n "$dir" ] || continue
+    cmd+="rm -f '$dir/deng_srv.lua' '${dir%/*}/Workspace/deng_srv.txt' '${dir%/*}/workspace/deng_srv.txt' '$dir/deng_heartbeat.lua'; "; done < <(script_dirs)
+  for p in "${APPS[@]}"; do
+    cmd+="rm -f '/data/data/$p/files/autoexec/deng_heartbeat.lua' '/data/data/$p/files/workspace/autoexec/deng_heartbeat.lua' '$EXT_ROOT/$p/files/gloop/external/Autoexecute/deng_srv.lua' '$EXT_ROOT/$p/files/gloop/external/Workspace/deng_srv.txt'; "; done
+  local sx; for sx in "$ARX_AUTO" "$SD_AUTO"; do cmd+="rm -f '$sx/deng_srv.lua' '$sx/deng_heartbeat.lua' '${sx%/*}/Workspace/deng_srv.txt' '${sx%/*}/workspace/deng_srv.txt'; "; done
+  [ -n "$cmd" ] && root "$cmd" >/dev/null 2>&1; return 0; }
 SCRX='{}'
 scan_scripts(){ SCRX=$(local_scripts | awk '{printf "%s\t%s\n", $1, $4}' | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' 2>/dev/null) || SCRX='{}'; [ -n "$SCRX" ] || SCRX='{}'; }
 
@@ -953,7 +959,7 @@ loop(){
       sleep "$POLL"; continue
     fi
     NOKEY=0
-    if [ $((tick % 6)) = 1 ]; then remove_reporter; fi
+    if [ $((tick % 60)) = 1 ]; then remove_reporter; fi   # old DENG files, now and then
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
