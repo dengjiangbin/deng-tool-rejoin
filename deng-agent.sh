@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-13"
-AGENT_LABEL="v3.0"
+AGENT_VERSION="2026.12.01-14"
+AGENT_LABEL="v3.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -537,33 +537,34 @@ put_key_file(){ # path keyfile key [create]
     [ "$(root "cat '$f'" 2>/dev/null)" = "$key" ]
   else return 1; fi
 }
-write_key(){ # key mode [pkg]
-  local key="$1" mode="$2" only="${3:-}" p f kt ok=0 bad=0 okc
+write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key where its own Delta reads it)
+  local key="$1" only="${3:-}" p f kt ok=0 bad=0 okc sdk=0 SDK=/storage/emulated/0/Delta/Internals/Cache/license
   local -a targets=() was=()
   [[ "$key" =~ ^[A-Za-z0-9._=-]{1,512}$ ]] || { echo 'invalid key'; return 1; }
   exec_map
-  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue; [ -z "$only" ] || [ "$p" = "$only" ] && targets+=("$p"); done
+  # one Delta Shared clone chosen = all of them (they read the same key file, and a running one could write its old key back)
+  [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue
+    case "$only" in '') targets+=("$p");; @sdelta) [ "${EXE[$p]:-}" = sdelta ] && targets+=("$p");; *) [ "$p" = "$only" ] && targets+=("$p");; esac; done
   [ ${#targets[@]} -gt 0 ] || { echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
   kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" )
   for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; was+=("$p"); }; done
   [ ${#was[@]} -gt 0 ] && sleep 2
-  local sdk=0
-  for p in "${targets[@]}"; do [ "${EXE[$p]:-}" = sdelta ] && sdk=1; done
-  if { [ "$mode" = shared ] && [ -z "$only" ]; } || { [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ]; }; then
-    put_key_file /storage/emulated/0/Delta/Internals/Cache/license "$kt" "$key" create && ok=1 || bad=1
-  else
-    # Delta Shared clones have no own folder: they all read the one shared key (never create a per-clone folder for them,
-    # that would make the clone look like a per-clone Delta)
-    [ $sdk = 1 ] && { put_key_file /storage/emulated/0/Delta/Internals/Cache/license "$kt" "$key" create && ok=$((ok+1)) || bad=$((bad+1)); }
-    for p in "${targets[@]}"; do okc=0; [ "${EXE[$p]:-}" = sdelta ] && continue
-      put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" "$kt" "$key" create && okc=1
-      while IFS= read -r f; do [ -n "$f" ] || continue
-        [ "$f" = "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" ] && continue
-        put_key_file "$f" "$kt" "$key" && okc=1
-      done < <(key_files "$p")
-      [ $okc = 1 ] && ok=$((ok+1)) || bad=$((bad+1))
-    done
-  fi
+  for p in "${targets[@]}"; do
+    # Delta Shared: one key file in /sdcard/Delta for all of them (written once; never create a per-clone folder for
+    # them, that would make the clone look like a per-clone Delta)
+    if [ "${EXE[$p]:-}" = sdelta ]; then
+      [ $sdk = 0 ] && { put_key_file "$SDK" "$kt" "$key" create && sdk=1 || sdk=2; }
+      [ $sdk = 1 ] && ok=$((ok+1)) || bad=$((bad+1)); continue
+    fi
+    okc=0   # Delta in its own folder: its own key file(s)
+    put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" "$kt" "$key" create && okc=1
+    while IFS= read -r f; do [ -n "$f" ] || continue
+      [ "$f" = "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" ] && continue
+      put_key_file "$f" "$kt" "$key" && okc=1
+    done < <(key_files "$p")
+    [ $okc = 1 ] && ok=$((ok+1)) || bad=$((bad+1))
+  done
   rm -f "$kt"; root sync >/dev/null 2>&1
   DELAY=$(clone_delay)
   for p in "${was[@]}"; do open_one "$p"; [ "$p" = "${was[-1]}" ] || sleep "$DELAY"; done
@@ -654,8 +655,8 @@ scan_key(){
       done
     done" 2>/dev/null)
   shared=$(root "head -c 2048 /storage/emulated/0/Delta/Internals/Cache/license" 2>/dev/null | tr -d '\r\n\t\000')
-  exec_map; local arx='' p; for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && arx+="$p "; done
-  KEYINFO=$(jq -Rnc --arg raw "$raw" --arg shared "$shared" --arg pkgs "$pkgs" --arg arx "$arx" '
+  exec_map; local arx='' sdl='' p; for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && arx+="$p "; [ "${EXE[$p]:-}" = sdelta ] && sdl+="$p "; done
+  KEYINFO=$(jq -Rnc --arg raw "$raw" --arg shared "$shared" --arg pkgs "$pkgs" --arg arx "$arx" --arg sdl "$sdl" '
     def keyof: if test("^[A-Za-z0-9._=-]{4,512}$") then .
                else ((capture("(?i)\"?(license|key)\"?\\s*[:=>]\\s*\"?(?<k>[A-Za-z0-9._=-]{8,512})") // {}).k) end;
     def tail4: if . == null then null else .[-4:] end;
@@ -663,11 +664,13 @@ scan_key(){
     ($shared | keyof) as $sk
     | ($raw | split("\n") | map(select(length>0) | split("\t") | {pkg:.[0], path:.[1], k:((.[2] // "") | keyof)}) | map(select(.k != null))) as $found
     | ($arx | split(" ") | map(select(length>0))) as $ax
+    | ($sdl | split(" ") | map(select(length>0))) as $sd
     | ($pkgs | split(" ") | map(select(length>0))) as $all
     | [ $all[] as $p | select(($ax | index([$p])) == null) | ($found | map(select(.pkg == $p)) | sort_by(.path|rank) | first) as $f
-        | {name: ($p | split(".") | last), pkg: $p,
-           tail: (if $f then ($f.k|tail4) elif $sk then ($sk|tail4) else null end),
-           src: (if $f then (if ($f.path|rank) == 0 then "cache" else "delta" end) elif $sk then "shared" else null end)} ] as $list
+        | if ($sd | index([$p])) != null then {name: ($p | split(".") | last), pkg: $p, tail: ($sk|tail4), src: "shared"}
+          else {name: ($p | split(".") | last), pkg: $p,
+           tail: (if $f then ($f.k|tail4) else null end),
+           src: (if $f then (if ($f.path|rank) == 0 then "cache" else "delta" end) else null end)} end ] as $list
     | {shared: ($sk|tail4), list: $list, clones: ($list|map(select(.tail))|length), total: ($list|length),
        arceus: [ $ax[] | {name: (split(".") | last), pkg: .} ],
        tails: ($list|map(.tail)|map(select(.))|unique|.[:3]), same: (($list|map(.tail)|map(select(.))|unique|length) <= 1)}' 2>/dev/null) || KEYINFO='{}'
