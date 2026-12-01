@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-22"
-AGENT_LABEL="v3.9"
+AGENT_VERSION="2026.12.01-23"
+AGENT_LABEL="v4.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -261,7 +261,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
   # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
   idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=300
   local mon; mon=$(mon_on)
-  while read -r pkg r oom kb ps mt w _t x y _; do
+  while read -r pkg r oom kb ps mt w _t x y pk pv _; do
     [ -n "$pkg" ] || continue
     # A heartbeat written before this process started belongs to an older session (the clone was closed since): ignore it.
     [[ "$mt" =~ ^[0-9]+$ && "$ps" =~ ^[0-9]+$ ]] && [ "$mt" -lt "$ps" ] && mt=- w=-
@@ -306,8 +306,10 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     fi
     # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
     of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
+    # the map the clone is in (its heartbeat says so while in the game); kept while it loads or moves server
+    if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off}')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off} + (if $place != "" then {place:$place} else {} end)')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
@@ -712,7 +714,7 @@ scan_key(){
 # ---------- Roblox account per clone ----------
 # The Roblox app keeps the signed-in username in its shared_prefs. Read-only; cookies
 # and tokens are never touched. Empty when no account is signed in.
-declare -A RBX=()
+declare -A RBX=() PLACE=()
 scan_users(){ local raw pkg u
   RBX=(); [ ${#APPS[@]} -gt 0 ] || return 0
   raw=$(root "for p in ${APPS[*]}; do d=/data/data/\$p/shared_prefs; [ -d \$d ] || continue
@@ -1011,7 +1013,7 @@ loop(){
   worker < "$FIFO" & WORKER=$!
   exec 3>"$FIFO"
   trap 'kill $WORKER 2>/dev/null; rm -f "$PIDFILE" "$FIFO"' EXIT
-  declare -A SENT=()
+  declare -A SENT
   # commands already taken before a restart (an update restarts the agent): never run twice
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
