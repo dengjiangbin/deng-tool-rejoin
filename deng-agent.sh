@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-16"
-AGENT_LABEL="v3.3"
+AGENT_VERSION="2026.12.01-17"
+AGENT_LABEL="v3.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -224,8 +224,8 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -490,7 +490,7 @@ script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
   done < <(script_dirs); }
 # where a script lives on this phone -> executor: d = Delta only, a = Arceus X only, da = both
 ex_of_groups(){ case "$1" in d) echo delta;; a) echo arceus;; *) echo '';; esac; }
-script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_srv ]]; }
+script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_srv && "$1" != deng_inv ]]; }
 write_script_file(){ # name file [delta|arceus|'']   (byte-exact copy into that executor's folders)
   local name="${1%.lua}" src="$2" dir n=0
   script_ok "$name" || return 1
@@ -506,7 +506,7 @@ local_scripts(){ local cmd='' d t   # each folder quoted on its own: "Arceus X" 
   while IFS= read -r d; do [ -n "$d" ] || continue; t=d; [ "$d" = "$ARX_AUTO" ] && t=a
     cmd+="(cd '$d' && md5sum *.lua | sed 's/^/$t /') 2>/dev/null; "; done < <(script_dirs); [ -n "$cmd" ] || return 0
   root "$cmd" 2>/dev/null \
-    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_srv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
+    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_srv"||f=="deng_inv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
            END{for(f in s){x=""; if(index(g[f],"d")) x=x "d"; if(index(g[f],"a")) x=x "a"; print f, s[f], c[f], x, nd[f]+0}}'; }
 local_script_file(){ # name outfile
   local name="$1" out="$2" dir
@@ -614,7 +614,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 300; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
-                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1
                   # low memory mode: write the new choice into every clone now (their script reads it every 5 s)
                   [ -f "$TOOL" ] && timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1
                   # Auto Start needs DENG to open with Termux: make sure that is on as well
@@ -700,6 +700,37 @@ remove_reporter(){ local dir cmd='' p
     cmd+="rm -f '/data/data/$p/files/autoexec/deng_heartbeat.lua' '/data/data/$p/files/workspace/autoexec/deng_heartbeat.lua' '$EXT_ROOT/$p/files/gloop/external/Autoexecute/deng_srv.lua' '$EXT_ROOT/$p/files/gloop/external/Workspace/deng_srv.txt'; "; done
   local sx; for sx in "$ARX_AUTO" "$SD_AUTO"; do cmd+="rm -f '$sx/deng_srv.lua' '$sx/deng_heartbeat.lua' '${sx%/*}/Workspace/deng_srv.txt' '${sx%/*}/workspace/deng_srv.txt'; "; done
   [ -n "$cmd" ] && root "$cmd" >/dev/null 2>&1; return 0; }
+# ---------- inventory (website Inventory menu) ----------
+# deng_inv.lua (installed by the Termux tool) writes deng_inv_<user>.json and deng_cat_<game>.json into the executor
+# Workspace. Each file is uploaded once per change (its time), mapped to its clone by folder (own Delta) or by the
+# Roblox username in its name (shared folders: Delta Shared, Arceus X...). Files of players not on this phone are skipped.
+declare -A INV_SEEN=()
+inv_pkg_of(){ # path -> pkg
+  local f="$1" p u
+  case "$f" in "$EXT_ROOT"/*) p=${f#"$EXT_ROOT"/}; p=${p%%/*}; allowed "$p" && { printf '%s' "$p"; return 0; };; esac
+  u=${f##*/deng_inv_}; u=${u%.json}
+  for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
+  return 1; }
+inv_post(){ curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
+inv_upload(){
+  [ ${#APPS[@]} -gt 0 ] || return 0
+  exec_map
+  local cmd='' d p line mt f tmp="$BASE/.inv.$$" pkg code
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json 2>/dev/null; "; done
+  for d in "$SD_DIR" "$ARX_DIR"; do cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json 2>/dev/null; done; "; done
+  while IFS= read -r line; do
+    mt=${line%%|*}; f=${line#*|}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
+    [ "${INV_SEEN[$f]:-}" = "$mt" ] && continue
+    root "head -c 600000 '$f'" > "$tmp" 2>/dev/null; jq -e '.game' "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; continue; }
+    case "$f" in
+      */deng_cat_*) jq -c '{data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv-cat "$tmp.b");;
+      *) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv "$tmp.b")
+         else code=200; fi;;   # a player not on this phone: nothing to send
+    esac
+    rm -f "$tmp" "$tmp.b"
+    [ "$code" = 200 ] && INV_SEEN[$f]=$mt
+  done < <([ -n "$cmd" ] && root "$cmd" 2>/dev/null)
+  return 0; }
 SCRX='{}'
 scan_scripts(){ SCRX=$(local_scripts | awk '{printf "%s\t%s\n", $1, $4}' | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' 2>/dev/null) || SCRX='{}'; [ -n "$SCRX" ] || SCRX='{}'; }
 
@@ -960,6 +991,7 @@ loop(){
     fi
     NOKEY=0
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi   # old DENG files, now and then
+    if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
