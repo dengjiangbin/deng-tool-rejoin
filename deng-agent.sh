@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-23"
-AGENT_LABEL="v4.0"
+AGENT_VERSION="2026.12.01-24"
+AGENT_LABEL="v4.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -434,7 +434,7 @@ hb_install(){ [ -f "$TOOL" ] || return 0
     [ "$l" != "${LITE_SUM:-}" ] && { LITE_SUM=$l; timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1; }; return 0; fi
   local s; s=$(cksum < "$TOOL" 2>/dev/null)
   if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
-  [ "$HBC_OK" = 1 ] && timeout 40 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
+  [ "$HBC_OK" = 1 ] && timeout 120 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
 canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; if [ -n "${r#*|}" ]; then printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}"; else printf 'roblox://experiences/start?placeId=%s' "${r%%|*}"; fi;; esac; }
 target_url(){ canon_url "$(local_target)"; }
 # Links set per package on the website ("<pkg> <canonical target>" per line), shared with code616.
@@ -876,6 +876,14 @@ diag_report(){ local L="${C616_CFG%/*}" p f
     root "find '/data/data/$p/files' -maxdepth 3 -type d 2>/dev/null | sed 's#/data/data/$p/##' | head -40" 2>/dev/null
     echo "  autoexec .lua found:"
     root "find '/storage/emulated/0/Android/data/$p' '/data/data/$p' -maxdepth 5 -type f -iname '*.lua' -ipath '*autoexec*' 2>/dev/null | head -20" 2>/dev/null
+  done
+  echo; echo "===== INVENTORY ====="
+  # the inventory reader in the clones: is it installed, what did it last say, which files did it write
+  local d; for d in "$ARX_DIR" "$SD_DIR"; do [ -n "$d" ] || continue
+    root "for x in '$d/Autoexecute' '$d/autoexec' '$d/AutoExec' '$d/Workspace' '$d/workspace'; do [ -d \"\$x\" ] && ls -la --time-style=+%m-%d_%H:%M \"\$x\" 2>/dev/null | grep -i 'deng\\|code616' | sed \"s#^#\$x: #\"; done; for f in '$d'/[Ww]orkspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status \${f##*/}: \$(head -c 300 \"\$f\")\"; done" 2>/dev/null | head -60
+  done
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] || continue
+    root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 300 \"\$f\")\"; done" 2>/dev/null | head -20
   done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
