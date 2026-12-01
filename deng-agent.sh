@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.01-18"
-AGENT_LABEL="v3.5"
+AGENT_VERSION="2026.12.01-19"
+AGENT_LABEL="v3.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -371,6 +371,8 @@ mon_heal(){ local w="${C616_CFG%/*}/mon_want" m="${C616_CFG%/*}/.mon_want_v1" p
     [ -f "$w" ] || for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && { : > "$w"; break; }; done; fi
   [ -f "$w" ] || { MON_DEAD=0; return 0; }
   [ "$(mon_on)" = true ] && { MON_DEAD=0; return 0; }
+  start_busy && { MON_DEAD=0; return 0; }                                    # a Start is opening clones: it turns the monitor on itself
+  [ -f "$BASE/.cmd_at" ] && [ $(( $(date +%s) - $(stat -c %Y "$BASE/.cmd_at" 2>/dev/null || echo 0) )) -lt 120 ] && { MON_DEAD=0; return 0; }
   [ "${NOKEY:-0}" = 1 ] && return 0                     # no key: nothing to run yet
   MON_DEAD=$(( ${MON_DEAD:-0} + 1 )); [ "$MON_DEAD" -ge 2 ] || return 0   # gone on two checks in a row
   MON_DEAD=0; say 'The monitor stopped without a Stop; starting it again'
@@ -587,7 +589,13 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^start:1'; then
                  for p in "${APPS[@]}"; do busy_mark "$p"; done
-                 out=$(timeout 900 bash "$HOME/code616.sh" --start-quiet </dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r')
+                 local t0; t0=$(date +%s); sleep 1
+                 timeout 900 bash "$HOME/code616.sh" --start-quiet </dev/null > "$BASE/.start.out" 2>&1 & echo $! > "$BASE/.start.pid"
+                 wait "$(cat "$BASE/.start.pid")" 2>/dev/null; rm -f "$BASE/.start.pid"
+                 # a clone stopped with its own ■ while the Start was still opening the others stays closed
+                 for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] && [ "$(stat -c %Y "$OFFD/$p" 2>/dev/null || echo 0)" -gt "$t0" ] && root "am force-stop '$p'" >/dev/null 2>&1; done
+                 out=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$BASE/.start.out" 2>/dev/null | tr -d '\r')
+                 [ -f "$BASE/.start.cut" ] && { rm -f "$BASE/.start.cut"; echo 'stopped by Stop'; return 1; }
                  n=$(grep -c 'Dibuka' <<<"$out"); [ "$n" -gt 0 ] && { echo "started $n clone$([ "$n" = 1 ] || echo s)"; return 0; }
                  echo "$(grep -v '^ *$' <<<"$out" | tail -1)"; return 1
                fi
@@ -865,6 +873,23 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   root "logcat -d -b main,system -t 8000 2>/dev/null" 2>/dev/null | grep -iE 'lowmemorykiller|lmkd|kill.*(termux|moons)' | tail -n 40
   echo; echo "===== end ====="
 }
+# ---------- start / stop order ----------
+# Start and Stop must never fight: a Stop cuts off a Start that is still opening clones, an older Start/Stop that is
+# still waiting is skipped when a newer one came in (pressing Start 5 times = one Start), and the monitor is not
+# brought back while a Start or Stop is busy (it would rejoin clones that are still opening: back and forth).
+start_busy(){ local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; }
+start_cut(){ start_busy || return 0; : > "$BASE/.start.cut"
+  pkill -TERM -f -- 'code616.sh --start-quiet' 2>/dev/null; local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -TERM "$p" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8; do start_busy || break; sleep 1; done; true; }
+# intent ids: "all" for the whole phone, one per package; a command older than the newest intent is skipped
+intent_set(){ mkdir -p "$BASE/intent" && printf '%s' "$2" > "$BASE/intent/$1"; }
+intent_get(){ cat "$BASE/intent/$1" 2>/dev/null || echo 0; }
+cmd_group(){ case "$1" in start_all|stop_all|rejoin_all) echo all;; start_clone|stop_clone|rejoin_clone) jq -r '.pkg // empty' <<<"$2";; esac; }
+superseded(){ local g="$3" id="$1"; [ -n "$g" ] || return 1
+  [ "$(intent_get "$g")" -gt "$id" ] 2>/dev/null && return 0
+  [ "$g" != all ] && [ "$(intent_get all)" -gt "$id" ] 2>/dev/null && return 0
+  return 1; }
+
 # ---------- command worker ----------
 # Commands run here, one after another, so a long Start All never stops the heartbeat
 # (the website would otherwise show the cloud phone as offline mid-command).
@@ -874,8 +899,13 @@ worker(){
     [ -n "$c" ] || continue
     load_conf; load_apps
     id=$(jq -r '.id' <<<"$c"); act=$(jq -r '.action' <<<"$c"); pl=$(jq -c '.payload' <<<"$c")
+    if superseded "$id" "$act" "$(cmd_group "$act" "$pl")"; then
+      say "→ $act (#$id) skipped: a newer Start/Stop came in"
+      api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"replaced by a newer command"}')"; continue; fi
     say "→ $act (#$id)"
+    : > "$BASE/.cmd_at"
     res=$(run_command "$act" "$pl"); rc=$?
+    : > "$BASE/.cmd_at"
     [ "$act" = set_key ] && : > "$BASE/.rescan"      # main loop re-reads key status right away
     api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
   done
@@ -998,10 +1028,23 @@ loop(){
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
+      # the newest Start/Stop of this batch is known before any of it runs (two Starts at once = one Start)
+      while IFS=$'\t' read -r id act pl; do grp=$(cmd_group "$act" "$pl")
+        [ -n "$grp" ] && [ "$id" -gt "$(intent_get "$grp")" ] 2>/dev/null && intent_set "$grp" "$id"
+      done < <(jq -r '.commands[]? | [.id, .action, (.payload|tojson)] | @tsv' <<<"$body" 2>/dev/null)
       while IFS= read -r c; do
         [ -n "$c" ] || continue
         id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
-        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"; printf '%s\n' "$c" >&3
+        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"
+        act=$(jq -r '.action' <<<"$c")
+        if [ "$act" = stop_all ] || [ "$act" = stop_clone ]; then
+          # a Stop does not wait behind a Start: it cuts the Start off (whole phone) and runs right away
+          ( [ "$act" = stop_all ] && start_cut; : > "$BASE/.cmd_at"; load_conf; load_apps; say "→ $act (#$id)"
+            pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?; : > "$BASE/.cmd_at"
+            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+        elif [ "$act" = start_all ] && start_busy; then   # Start pressed again while it is still opening clones: one Start is enough
+          api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"already starting"}')"
+        else printf '%s\n' "$c" >&3; fi
         [ "$(wc -l < "$BASE/taken_ids" 2>/dev/null || echo 0)" -gt 300 ] && { tail -n 100 "$BASE/taken_ids" > "$BASE/taken_ids.t" && mv -f "$BASE/taken_ids.t" "$BASE/taken_ids"; }
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
