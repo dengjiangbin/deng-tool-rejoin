@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-10"
-AGENT_LABEL="v4.11"
+AGENT_VERSION="2026.12.02-11"
+AGENT_LABEL="v4.12"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -655,6 +655,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     rejoin_all) DELAY=$(clone_delay); local n=0
                for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
+    cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -799,6 +800,40 @@ cookie_check(){
     rm -f "$hf"
   done < <(jq -c '.cookies[]' <<<"$RESP" 2>/dev/null)
   [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
+}
+# write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
+cookie_signin(){
+  local pkg="$1" cid="$2" body cookie
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad request'; return 1; }
+  body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
+  [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+  local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
+  [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
+  local esc=${cookie//\'/\'\'}   # the cookie has no quotes, but be safe
+  local now nowc expc; now=$(date +%s); nowc=$(( (now + 11644473600) * 1000000 )); expc=$(( (now + 400*86400 + 11644473600) * 1000000 ))
+  # take the column layout from a clone that is already signed in (same device), else sane Chromium defaults
+  local tfsk='' pathv='/' sec=1 http=1 hasx=1 pers=1 prio=1 ss=-1 sch=2 port=443 isp=0 Lp Ldb row exp2
+  for Lp in "${APPS[@]}"; do [ "$Lp" = "$pkg" ] && continue
+    Ldb="/data/data/$Lp/app_webview/Default/Cookies"; root "[ -e '$Ldb' ]" 2>/dev/null || continue
+    root "cp '$Ldb' /data/local/tmp/.tpl 2>/dev/null; chmod 666 /data/local/tmp/.tpl 2>/dev/null" 2>/dev/null
+    row=$("$SQ" /data/local/tmp/.tpl "select top_frame_site_key||char(31)||path||char(31)||expires_utc||char(31)||is_secure||char(31)||is_httponly||char(31)||has_expires||char(31)||is_persistent||char(31)||priority||char(31)||samesite||char(31)||source_scheme||char(31)||source_port||char(31)||is_same_party from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' limit 1" 2>/dev/null)
+    root "rm -f /data/local/tmp/.tpl" 2>/dev/null
+    [ -n "$row" ] && { IFS=$'\037' read -r tfsk pathv exp2 sec http hasx pers prio ss sch port isp <<<"$row"; [[ "$exp2" =~ ^[0-9]+$ ]] && [ "$exp2" -gt "$nowc" ] && expc=$exp2; break; }
+  done
+  root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 2
+  local T="/data/data/$pkg/app_webview/Default/Cookies"
+  root "[ -e '$T' ]" 2>/dev/null || { echo "no login store in $pkg (open it once first)"; return 1; }
+  local own; own=$(root "stat -c '%u:%g' '$T' 2>/dev/null")
+  root "cp '$T' /data/local/tmp/.tgt 2>/dev/null; cp '$T-wal' /data/local/tmp/.tgt-wal 2>/dev/null; cp '$T-journal' /data/local/tmp/.tgt-journal 2>/dev/null; chmod 666 /data/local/tmp/.tgt* 2>/dev/null" 2>/dev/null
+  "$SQ" /data/local/tmp/.tgt "PRAGMA journal_mode=DELETE; DELETE FROM cookies WHERE host_key='.roblox.com' AND name='.ROBLOSECURITY'; INSERT INTO cookies (creation_utc,top_frame_site_key,host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,last_access_utc,has_expires,is_persistent,priority,samesite,source_scheme,source_port,is_same_party) VALUES ($nowc,'$tfsk','.roblox.com','.ROBLOSECURITY','$esc','','${pathv:-/}',$expc,${sec:-1},${http:-1},$nowc,${hasx:-1},${pers:-1},${prio:-1},${ss:--1},${sch:-2},${port:-443},${isp:-0});" 2>/dev/null
+  local n; n=$("$SQ" /data/local/tmp/.tgt "select count(*) from cookies where name='.ROBLOSECURITY'" 2>/dev/null)
+  [ "${n:-0}" -ge 1 ] || { root "rm -f /data/local/tmp/.tgt*" 2>/dev/null; echo 'inject failed'; return 1; }
+  root "cp /data/local/tmp/.tgt '$T'; rm -f '$T-wal' '$T-journal'; chown ${own:-0:0} '$T' 2>/dev/null; chmod 600 '$T' 2>/dev/null; rm -f /data/local/tmp/.tgt*" 2>/dev/null
+  local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
+  if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
+  echo "signed in ${pkg##*.}"
 }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
