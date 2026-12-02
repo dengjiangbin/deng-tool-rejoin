@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-11"
-AGENT_LABEL="v4.12"
+AGENT_VERSION="2026.12.02-12"
+AGENT_LABEL="v4.13"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -230,6 +230,21 @@ set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
+SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=()
+clone_signed(){ # true if this clone has a real .ROBLOSECURITY in its WebView (true "has account"); cached ~90s, installs sqlite in the background
+  local p="$1" nowt; nowt=$(date +%s)
+  [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt 90 ] && { echo "${SIGNED_V[$p]:-false}"; return; }
+  local SQ; SQ=$(command -v sqlite3 2>/dev/null)
+  [ -z "$SQ" ] && { [ -z "$SQL_TRIED" ] && { SQL_TRIED=1; (pkg install -y sqlite >/dev/null 2>&1) & }; SIGNED_V[$p]=false; SIGNED_T[$p]=$nowt; echo false; return; }
+  local db="/data/data/$p/app_webview/Default/Cookies" r=false n
+  if root "[ -e '$db' ]" 2>/dev/null; then
+    root "cp '$db' /data/local/tmp/.sck 2>/dev/null; chmod 666 /data/local/tmp/.sck 2>/dev/null" 2>/dev/null
+    n=$("$SQ" /data/local/tmp/.sck "select count(*) from cookies where name='.ROBLOSECURITY' and length(value)>50" 2>/dev/null)
+    root "rm -f /data/local/tmp/.sck" 2>/dev/null
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && r=true
+  fi
+  SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
+}
 probe_status(){
   load_apps; exec_map
   local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
@@ -309,7 +324,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     # the map the clone is in (its heartbeat says so while in the game); kept while it loads or moves server
     if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off} + (if $place != "" then {place:$place} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $place != "" then {place:$place} else {} end)')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
