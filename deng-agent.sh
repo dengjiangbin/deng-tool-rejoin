@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.03-2"
-AGENT_LABEL="v4.49"
+AGENT_VERSION="2026.12.03-3"
+AGENT_LABEL="v0.0.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -487,6 +487,9 @@ auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
   mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg" c
   if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { printf '%s' "$c"; return 0; }; fi
+  # this map was already found to give no free private server (and none to reuse): go public, ask again in 6 hours
+  local nf="$PS_CACHE/$pkg.nofree.$place"
+  if [ -f "$nf" ] && [ $(( $(date +%s) - $(stat -c %Y "$nf" 2>/dev/null || echo 0) )) -lt 21600 ]; then return 0; fi
   local ck; ck=$(ps_clone_cookie "$pkg") || { pslog "${pkg##*.}: no clone cookie (sign it in first)"; return 0; }
   [ -n "$ck" ] || { pslog "${pkg##*.}: not signed in"; return 0; }
   local uni; uni=$(curl -sS -m 15 "https://apis.roblox.com/universes/v1/places/$place/universe" 2>/dev/null | jq -r '.universeId // empty' 2>/dev/null)
@@ -508,12 +511,14 @@ auto_ps(){ local pkg="$1" place="$2"
   [ -n "$purl" ] && dl=$(to_deeplink "$purl" 2>/dev/null)
   { [ -z "$dl" ] && [ -n "$pcode" ]; } && dl=$(to_deeplink "https://www.roblox.com/games/$place?privateServerLinkCode=$pcode" 2>/dev/null)
   if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: reused an existing private server"; printf '%s' "$dl"; return 0; fi
-  pslog "${pkg##*.}: no reusable private server found (see my-private-servers above)"; return 0; }
+  : > "$nf"; pslog "${pkg##*.}: no free private server on this map and none to reuse -> random public server (retry in 6h)"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
   if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is NOT already a private server
     local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
     [ -n "$place" ] || place=$(cfg_get PLACE_ID)
-    local ap; ap=$(auto_ps "$pkg" "$place"); [ -n "$ap" ] && t="ps|$ap"
+    local ap; ap=$(auto_ps "$pkg" "$place")
+    if [ -n "$ap" ]; then t="ps|$ap"
+    elif [ -z "$t" ] && [[ "$place" =~ ^[0-9]{1,20}$ ]]; then t="pj|$place|"; fi   # no free PS here: random public server
   fi
   canon_url "$t"; }
 write_pkg_links(){ local cfg="$1" tmp="$PKG_LINKS.agent.$$" n=0 p one t
