@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-25"
-AGENT_LABEL="v4.26"
+AGENT_VERSION="2026.12.02-26"
+AGENT_LABEL="v4.27"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -872,11 +872,16 @@ quick_auto(){
   # 3) reach the one-time code, whichever screen the clone opens on. An empty clone may land on the account
   #    switcher ("All accounts"), a welcome screen ("Log In" / "Sign Up"), or the login form directly. Each loop
   #    re-reads the screen and takes ONE step toward the code, in priority order, so any entry point converges.
-  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0
+  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0 probed=0
   for i in $(seq 1 16); do
     sleep 3
     root "pidof '$pkg'" >/dev/null 2>&1 || { crashed=1; ql "clone died mid-navigation (crash)"; break; }
     dump=$(ui_dump); [ -n "$dump" ] || { ql "iter $i: empty screen read"; continue; }
+    # one-time probe of what uiautomator actually sees — tells us if Roblox paints its own surface (no readable widgets)
+    if [ "$probed" = 0 ]; then probed=1
+      ql "probe: nodes=$(grep -o '<node' <<<"$dump" | wc -l | tr -d ' ') text=$(grep -o 'text="[^"]' <<<"$dump" | wc -l | tr -d ' ') clickable=$(grep -o 'clickable="true"' <<<"$dump" | wc -l | tr -d ' ') surface=$(grep -oiE 'surfaceview|glsurface|webview' <<<"$dump" | wc -l | tr -d ' ')"
+      ql "head: $(printf '%s' "$dump" | tr -d '\n' | cut -c1-460)"
+    fi
     code=$(ui_code "$dump"); [ -n "$code" ] && break
     # a) the quick / another-device option (login form or welcome) -> this is what reveals the code
     b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with a|with a code|use a code')
