@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-47"
-AGENT_LABEL="v4.46"
+AGENT_VERSION="2026.12.02-48"
+AGENT_LABEL="v4.47"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1287,13 +1287,17 @@ sync_now(){
   for ((i=0;i<cnt;i++)); do name=$(jq -r ".scripts[$i].name" <<<"$cfg"); script_ok "$name" || continue
     jq -j ".scripts[$i].body" <<<"$cfg" > "$rdir/$name"; R[$name]=$(md5 < "$rdir/$name"); RX[$name]=$(jq -r ".scripts[$i].ex // empty" <<<"$cfg"); done
   while read -r name b; do [ -n "$name" ] && B[$name]=$b; done < <(sed -n 's/^S //p' "$STATE" 2>/dev/null)
+  # which script folders exist now vs at the last sync: after clones were added/removed, a script that is on the
+  # website but on none of the current clones must be COPIED to them, not read as "deleted on the phone"
+  local dsig dold dchg=0; dsig=$(script_dirs | sort | md5); dold=$(sed -n 's/^D //p' "$STATE" 2>/dev/null)
+  [ "$dsig" = "$dold" ] || dchg=1
   local -a puts=() dels=()
   for name in $(printf '%s\n' "${!L[@]}" "${!R[@]}" "${!B[@]}" | sort -u); do
     l=${L[$name]:-}; r=${R[$name]:-}; b=${B[$name]:-}
     if [ "$l" = "$r" ]; then [ -n "$l" ] && N[$name]=$l
       # some Delta clones are missing a Delta script: copy it to them (never across Delta and Arceus X)
       if [ -n "$l" ] && [[ "${G[$name]:-}" == *d* ]] && [ "${C[$name]:-0}" -lt "$ndd" ] && [ -f "$rdir/$name" ]; then write_script_file "$name" "$rdir/$name" delta; fi
-    elif [ "$l" = "$b" ] || { [ "$r" != "$b" ] && [ -n "$r" ]; }; then   # take the website's version
+    elif [ "$l" = "$b" ] || { [ "$r" != "$b" ] && [ -n "$r" ]; } || { [ "$dchg" = 1 ] && [ -z "$l" ] && [ -n "$r" ]; }; then   # take the website's version
       if [ -n "$r" ]; then local wx; if [ -n "${G[$name]:-}" ]; then wx=$(ex_of_groups "${G[$name]}"); else wx=${RX[$name]:-}; fi
         write_script_file "$name" "$rdir/$name" "$wx" && N[$name]=$r; else remove_script "$name"; fi
       say "↓ script $name"
@@ -1312,7 +1316,7 @@ sync_now(){
     api POST /api/device/sync "$push"
     [ "$HTTP" = 200 ] && { printf '%s' "$RESP" > "$REMOTE"; LAST_REV=$(jq -r '.rev // -1' <<<"$RESP"); } || return 1
   fi
-  { printf 'T %s\n' "$nt"; for name in "${!N[@]}"; do printf 'S %s %s\n' "$name" "${N[$name]}"; done; } > "$STATE.n" && mv "$STATE.n" "$STATE"
+  { printf 'T %s\n' "$nt"; printf 'D %s\n' "$dsig"; for name in "${!N[@]}"; do printf 'S %s %s\n' "$name" "${N[$name]}"; done; } > "$STATE.n" && mv "$STATE.n" "$STATE"
 }
 pull_and_sync(){ api GET /api/device/config; [ "$HTTP" = 200 ] || return 1
   printf '%s' "$RESP" > "$REMOTE"; LAST_REV=$(jq -r '.rev // -1' <<<"$RESP"); sync_now "$RESP"; scan_scripts
@@ -1597,6 +1601,7 @@ loop(){
   load_apps; hb_install
   while true; do
     load_apps
+    [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
