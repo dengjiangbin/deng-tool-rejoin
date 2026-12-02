@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-42"
+AGENT_VERSION="2026.12.02-43"
 AGENT_LABEL="v4.41"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -627,17 +627,18 @@ put_key_file(){ # path keyfile key [create]
   local f="$1" kt="$2" key="$3" create="${4:-}" old new t="$1.deng.$$.tmp" check
   if root "test -f '$f' && test ! -L '$f'" >/dev/null 2>&1; then
     old=$(root "head -c 4096 '$f'" 2>/dev/null)
-    if [[ "$old" =~ ^[A-Za-z0-9._=-]*$ ]]; then new=''                       # plain key file: replace whole content
+    if [[ "$old" =~ ^[A-Za-z0-9._=-]*$ ]]; then new="$key"                    # plain key file: replace whole content
     elif [[ "$old" =~ ([\"\']?(license|key)[\"\']?[[:space:]]*[:=>][[:space:]]*[\"\']?)([A-Za-z0-9._=-]{8,512}) ]]; then
       new=${old/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}$key"}                # JSON/XML: swap only the key value
     else return 1; fi
-    if [ -n "$new" ]; then printf '%s' "$new" > "$kt.j"; else cp "$kt" "$kt.j"; fi
-    root "(cp -p '$f' '$t' 2>/dev/null || cp '$f' '$t') && cat '$kt.j' > '$t' && mv -f '$t' '$f'" >/dev/null 2>&1
-    root "rm -f '$t'" >/dev/null 2>&1; check=$(root "cat '$f'" 2>/dev/null); rm -f "$kt.j"
-    [ -n "$new" ] && [ "$check" = "$new" ] && return 0
-    [ "$check" = "$key" ]
+    # Feed the new content via STDIN (Termux reads it; su only writes). Reading a Termux-private file
+    # AS root is unreliable here (Magisk+SELinux) and silently produced EMPTY key files — the real bug.
+    printf '%s' "$new" | root "(cp -p '$f' '$t' 2>/dev/null || cp '$f' '$t'); cat > '$t' && mv -f '$t' '$f'" >/dev/null 2>&1
+    root "rm -f '$t'" >/dev/null 2>&1; check=$(root "cat '$f'" 2>/dev/null)
+    [ "$check" = "$new" ]
   elif [ -n "$create" ]; then
-    root "mkdir -p '${f%/*}' && test ! -L '${f%/*}' && cat '$kt' > '$f'" >/dev/null 2>&1
+    # same proven method as script push: su only writes, Termux supplies the bytes on stdin
+    root "mkdir -p '${f%/*}' && test ! -L '${f%/*}' && cat > '$f'" < "$kt" >/dev/null 2>&1
     [ "$(root "cat '$f'" 2>/dev/null)" = "$key" ]
   else return 1; fi
 }
