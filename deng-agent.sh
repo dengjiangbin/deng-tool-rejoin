@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-12"
-AGENT_LABEL="v4.13"
+AGENT_VERSION="2026.12.02-13"
+AGENT_LABEL="v4.14"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -840,12 +840,15 @@ cookie_signin(){
   root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 2
   local T="/data/data/$pkg/app_webview/Default/Cookies"
   root "[ -e '$T' ]" 2>/dev/null || { echo "no login store in $pkg (open it once first)"; return 1; }
-  local own; own=$(root "stat -c '%u:%g' '$T' 2>/dev/null")
-  root "cp '$T' /data/local/tmp/.tgt 2>/dev/null; cp '$T-wal' /data/local/tmp/.tgt-wal 2>/dev/null; cp '$T-journal' /data/local/tmp/.tgt-journal 2>/dev/null; chmod 666 /data/local/tmp/.tgt* 2>/dev/null" 2>/dev/null
-  "$SQ" /data/local/tmp/.tgt "PRAGMA journal_mode=DELETE; DELETE FROM cookies WHERE host_key='.roblox.com' AND name='.ROBLOSECURITY'; INSERT INTO cookies (creation_utc,top_frame_site_key,host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,last_access_utc,has_expires,is_persistent,priority,samesite,source_scheme,source_port,is_same_party) VALUES ($nowc,'$tfsk','.roblox.com','.ROBLOSECURITY','$esc','','${pathv:-/}',$expc,${sec:-1},${http:-1},$nowc,${hasx:-1},${pers:-1},${prio:-1},${ss:--1},${sch:-2},${port:-443},${isp:-0});" 2>/dev/null
-  local n; n=$("$SQ" /data/local/tmp/.tgt "select count(*) from cookies where name='.ROBLOSECURITY'" 2>/dev/null)
-  [ "${n:-0}" -ge 1 ] || { root "rm -f /data/local/tmp/.tgt*" 2>/dev/null; echo 'inject failed'; return 1; }
-  root "cp /data/local/tmp/.tgt '$T'; rm -f '$T-wal' '$T-journal'; chown ${own:-0:0} '$T' 2>/dev/null; chmod 600 '$T' 2>/dev/null; rm -f /data/local/tmp/.tgt*" 2>/dev/null
+  # sqlite must write in a folder the Termux user owns (app uids cannot create a journal in /data/local/tmp); the home dir works
+  local own me W; own=$(root "stat -c '%u:%g' '$T' 2>/dev/null"); me=$(id -u); W="$HOME/.ckwork.db"
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; cp '$T-journal' '$W-journal' 2>/dev/null; chown $me:$me '$W' '$W-wal' '$W-journal' 2>/dev/null; chmod 600 '$W' '$W-wal' '$W-journal' 2>/dev/null" 2>/dev/null
+  "$SQ" "$W" "PRAGMA journal_mode=DELETE; DELETE FROM cookies WHERE host_key='.roblox.com' AND name='.ROBLOSECURITY'; INSERT INTO cookies (creation_utc,top_frame_site_key,host_key,name,value,encrypted_value,path,expires_utc,is_secure,is_httponly,last_access_utc,has_expires,is_persistent,priority,samesite,source_scheme,source_port,is_same_party) VALUES ($nowc,'$tfsk','.roblox.com','.ROBLOSECURITY','$esc','','${pathv:-/}',$expc,${sec:-1},${http:-1},$nowc,${hasx:-1},${pers:-1},${prio:-1},${ss:--1},${sch:-2},${port:-443},${isp:-0});" 2>/dev/null
+  local n; n=$("$SQ" "$W" "select count(*) from cookies where name='.ROBLOSECURITY' and length(value)>50" 2>/dev/null)
+  [ "${n:-0}" -ge 1 ] || { rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null; echo 'inject failed'; return 1; }
+  root "cp '$W' '$T'; rm -f '$T-wal' '$T-journal'; chown ${own:-0:0} '$T' 2>/dev/null; chmod 600 '$T' 2>/dev/null" 2>/dev/null
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
   local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
   echo "signed in ${pkg##*.}"
