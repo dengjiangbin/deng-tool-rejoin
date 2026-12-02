@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-14"
-AGENT_LABEL="v4.15"
+AGENT_VERSION="2026.12.02-15"
+AGENT_LABEL="v4.16"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1024,6 +1024,14 @@ diag_report(){ local L="${C616_CFG%/*}" p f
         echo "  sqlite3 MISSING; roblox host strings:"; root "strings '$f' 2>/dev/null" 2>/dev/null | grep -i roblox | sort -u | head -10 | sed 's/^/    /'
       fi
     done
+  done
+  echo; echo "===== NATIVE SESSION (appStorage.json keys + value sizes only; compare a signed-in clone vs an empty one) ====="
+  for p in "${APPS[@]}"; do
+    local f="/data/data/$p/files/appData/LocalStorage/appStorage.json"
+    root "[ -e '$f' ]" 2>/dev/null || continue
+    echo "--- $p ($(root "stat -c %s '$f' 2>/dev/null") bytes) ---"
+    root "cat '$f' 2>/dev/null" | jq -r 'to_entries[] | "  \(.key) = \(.value|tostring|length) chars"' 2>/dev/null | sort -t= -k2 -rn | head -30
+    echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
