@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-39"
-AGENT_LABEL="v4.40"
+AGENT_VERSION="2026.12.02-40"
+AGENT_LABEL="v4.41"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1406,6 +1406,10 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
+  echo; echo "===== ROBLOX APP DEEP LINKS (schemes/intents — are there login/auth hooks?) ====="
+  { local _p; _p=$(printf '%s\n' "${APPS[@]}" 2>/dev/null | head -1)
+    [ -n "${_p:-}" ] && root "dumpsys package '$_p' 2>/dev/null" | grep -iE 'scheme:|host:|android.intent.action.VIEW|authtok|auth-ticket|authentication|login|crossdevice|android.intent.category.BROWSABLE' | grep -vi 'permission' | sed 's/^ */  /' | sort -u | head -n 40
+    [ -n "${_p:-}" ] || echo "  (no clone to inspect)"; } 2>/dev/null
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
   echo "as root:"; root "ps -A -o PID,PPID,USER,RSS,ETIME,ARGS 2>/dev/null | grep -E 'code616|monitor-loop|com.moons' | grep -v grep" 2>/dev/null | head -n 30
