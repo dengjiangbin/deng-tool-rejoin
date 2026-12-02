@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-23"
-AGENT_LABEL="v4.24"
+AGENT_VERSION="2026.12.02-24"
+AGENT_LABEL="v4.25"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -853,47 +853,65 @@ quick_auto(){
   local who uid uname; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
   [ -n "$uid" ] || { echo "bank cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
+  # ql() keeps the LAST run's story in a file the diagnostic always prints (stderr logs can be cut off mid-run)
+  ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }
+  : > "$BASE/.quicklast"; ql "start ${pkg##*.} <- bank $uname ($uid)"
   # 2) cold-start the clone to its login screen, on top. Mark it busy so code616's monitor doesn't rejoin it
   #    mid-navigation (that tug-of-war is what leaves a clone bouncing on the login screen).
   busy_mark "$pkg"
   root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
-  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  local launches=0 alive=0
+  while [ $launches -lt 2 ]; do
+    launches=$((launches+1))
+    root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+    sleep 4
+    if root "pidof '$pkg'" >/dev/null 2>&1; then alive=1; break; fi
+    ql "launch $launches: clone not running after 4s (crashed on start?)"
+  done
+  if [ "$alive" = 0 ]; then
+    ql "RESULT: clone won't stay open (native crash on launch). Try a different empty clone, or free memory."
+    echo "quick-auto ${pkg##*.}: the clone keeps crashing on launch (segfault) — it never shows a login screen. Try another empty clone."
+    return 1
+  fi
   # 3) reach the one-time code, whichever screen the clone opens on. An empty clone may land on the account
   #    switcher ("All accounts"), a welcome screen ("Log In" / "Sign Up"), or the login form directly. Each loop
   #    re-reads the screen and takes ONE step toward the code, in priority order, so any entry point converges.
-  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0
+  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0
   for i in $(seq 1 16); do
     sleep 3
-    dump=$(ui_dump); [ -n "$dump" ] || continue
+    root "pidof '$pkg'" >/dev/null 2>&1 || { crashed=1; ql "clone died mid-navigation (crash)"; break; }
+    dump=$(ui_dump); [ -n "$dump" ] || { ql "iter $i: empty screen read"; continue; }
     code=$(ui_code "$dump"); [ -n "$code" ] && break
     # a) the quick / another-device option (login form or welcome) -> this is what reveals the code
     b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with a|with a code|use a code')
-    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); logx "quick-auto ${pkg##*.}: tapped quick-login"; sleep 2; continue; fi
+    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); ql "iter $i: tapped quick-login"; sleep 2; continue; fi
     # b) account switcher -> leave it for a fresh login (never tap Create / Sign Up)
     if [ "$nav" = 0 ]; then
       b=$(ui_bounds "$dump" 'sign in to another|another account|add account|use another|switch account')
-      if [ -n "$b" ]; then ui_tap "$b"; nav=1; logx "quick-auto ${pkg##*.}: left account switcher"; sleep 2; continue; fi
+      if [ -n "$b" ]; then ui_tap "$b"; nav=1; ql "iter $i: left account switcher"; sleep 2; continue; fi
     fi
     # c) welcome screen -> tap a plain Log In / Sign In to reach the form (capped, so we don't keep hitting a
     #    form's submit button; tapping an empty form's Log In is harmless, it just can't proceed)
     if [ "$adv" -lt 2 ]; then
       b=$(ui_bounds "$dump" 'log ?in|sign in')
-      if [ -n "$b" ]; then ui_tap "$b"; adv=$((adv+1)); logx "quick-auto ${pkg##*.}: tapped Log In to reach the form"; sleep 2; continue; fi
+      if [ -n "$b" ]; then ui_tap "$b"; adv=$((adv+1)); ql "iter $i: tapped Log In to reach the form"; sleep 2; continue; fi
     fi
     # d) the option may be below the fold -> scroll down and look again
-    if [ "$scrolled" -lt 2 ]; then root "input swipe 540 1500 540 500 200" >/dev/null 2>&1; scrolled=$((scrolled+1)); sleep 1; continue; fi
+    if [ "$scrolled" -lt 2 ]; then root "input swipe 540 1500 540 500 200" >/dev/null 2>&1; scrolled=$((scrolled+1)); ql "iter $i: scrolled, no button yet"; sleep 1; continue; fi
+    ql "iter $i: nothing to tap. buttons: $(ui_clicks "$dump")"
   done
   if [ -z "$code" ]; then
     local saw; saw=$(ui_clicks "$dump")
-    logx "quick-auto ${pkg##*.}: NO CODE (nav=$nav quick=$quick adv=$adv scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
+    [ "$crashed" = 1 ] && { ql "RESULT: clone crashed mid-flow"; echo "quick-auto ${pkg##*.}: clone crashed during navigation — try another empty clone."; return 1; }
+    ql "RESULT: no code (nav=$nav quick=$quick adv=$adv scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
     echo "no code read (nav=$nav quick=$quick adv=$adv). buttons on screen: ${saw:-none}"
     return 1
   fi
-  logx "quick-auto ${pkg##*.}: read code $code, approving with bank $uname"
+  ql "read code $code, approving with bank $uname"
   # 4) approve the code with the bank cookie — Roblox's own cross-device enter+validate
   local base='https://apis.roblox.com/auth-token-service/v1/login' csrf
   csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
-  [ -n "$csrf" ] || { echo "read code $code, but no csrf (bank cookie dead/flagged)"; return 1; }
+  [ -n "$csrf" ] || { ql "RESULT: read code $code but no csrf (bank cookie dead/flagged)"; echo "read code $code, but no csrf (bank cookie dead/flagged)"; return 1; }
   local r1 c1 r2 c2
   r1=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
   c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
@@ -902,7 +920,8 @@ quick_auto(){
   # 5) the clone polls and should now log itself in — watch appStorage for its identity to appear
   local signed='' SL="/data/data/$pkg/files/appData/LocalStorage/appStorage.json" un2
   for i in $(seq 1 7); do sleep 3; un2=$(root "cat '$SL' 2>/dev/null" | jq -r '.Username // empty' 2>/dev/null); [ -n "$un2" ] && { signed="$un2"; break; }; done
-  echo "quick-auto ${pkg##*.} code=$code -> enter=http$c1 $(jq -r '.status // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null) | clone=${signed:-not-signed-yet} (bank $uname)"
+  local out="quick-auto ${pkg##*.} code=$code -> enter=http$c1 $(jq -r '.status // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null) | clone=${signed:-not-signed-yet} (bank $uname)"
+  ql "RESULT: $out"; echo "$out"
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
 # Quick Sign-in approver: the clone shows a code and polls Roblox; we use a BANK COOKIE (a logged-in web session)
@@ -1229,6 +1248,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f
     root "cat '$f' 2>/dev/null" | jq -r 'to_entries[] | "  \(.key) = \(.value|tostring|length) chars"' 2>/dev/null | sort -t= -k2 -rn | head -30
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
+  echo; echo "===== QUICK SIGN-IN (last run) ====="
+  if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
   echo "as root:"; root "ps -A -o PID,PPID,USER,RSS,ETIME,ARGS 2>/dev/null | grep -E 'code616|monitor-loop|com.moons' | grep -v grep" 2>/dev/null | head -n 30
