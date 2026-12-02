@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-9"
-AGENT_LABEL="v4.10"
+AGENT_VERSION="2026.12.02-10"
+AGENT_LABEL="v4.11"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -628,8 +628,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
-               # Start All means a clean restart: close any clone already running first, so every one is opened fresh (not skipped)
-               { local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2; }
+               # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
+               if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then
+                 local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2
+               fi
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^start:1'; then
                  for p in "${APPS[@]}"; do busy_mark "$p"; done
                  local t0; t0=$(date +%s); sleep 1
