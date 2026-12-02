@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-24"
-AGENT_LABEL="v4.25"
+AGENT_VERSION="2026.12.02-25"
+AGENT_LABEL="v4.26"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -231,18 +231,14 @@ set_num(){ # payload key CFGKEY min max
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
 SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=()
-clone_signed(){ # true if this clone has a real .ROBLOSECURITY in its WebView (true "has account"); cached ~90s, installs sqlite in the background
+clone_signed(){ # true only if this clone is NATIVELY logged in — the app decides that from appStorage (a real
+  # Username), NOT the WebView cookie jar, which can keep a stale .ROBLOSECURITY after logout. A logged-out
+  # clone has CredentialValue and no Username, so it correctly reads as empty (a valid Quick Sign-in target). ~90s cache.
   local p="$1" nowt; nowt=$(date +%s)
   [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt 90 ] && { echo "${SIGNED_V[$p]:-false}"; return; }
-  local SQ; SQ=$(command -v sqlite3 2>/dev/null)
-  [ -z "$SQ" ] && { [ -z "$SQL_TRIED" ] && { SQL_TRIED=1; (pkg install -y sqlite >/dev/null 2>&1) & }; SIGNED_V[$p]=false; SIGNED_T[$p]=$nowt; echo false; return; }
-  local db="/data/data/$p/app_webview/Default/Cookies" r=false n
-  if root "[ -e '$db' ]" 2>/dev/null; then
-    root "cp '$db' /data/local/tmp/.sck 2>/dev/null; chmod 666 /data/local/tmp/.sck 2>/dev/null" 2>/dev/null
-    n=$("$SQ" /data/local/tmp/.sck "select count(*) from cookies where name='.ROBLOSECURITY' and length(value)>50" 2>/dev/null)
-    root "rm -f /data/local/tmp/.sck" 2>/dev/null
-    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && r=true
-  fi
+  local f="/data/data/$p/files/appData/LocalStorage/appStorage.json" r=false un
+  un=$(root "cat '$f' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
+  [ -n "$un" ] && r=true
   SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
 }
 probe_status(){
