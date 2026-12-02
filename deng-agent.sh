@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-45"
-AGENT_LABEL="v4.44"
+AGENT_VERSION="2026.12.02-46"
+AGENT_LABEL="v4.45"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -629,7 +629,7 @@ put_key_file(){ # path keyfile key [create]
   if root "test -f '$f' && test ! -L '$f'" >/dev/null 2>&1; then
     old=$(root "head -c 4096 '$f'" 2>/dev/null)
     if [[ "$old" =~ ^[A-Za-z0-9._=-]*$ ]]; then new="$key"                    # plain key file: replace whole content
-    elif [[ "$old" =~ ([\"\']?(license|key)[\"\']?[[:space:]]*[:=>][[:space:]]*[\"\']?)([A-Za-z0-9._=-]{8,512}) ]]; then
+    elif [[ "$old" =~ ([\"\']?(license|key)[\"\']?[[:space:]]*[:=>][[:space:]]*[\"\']?)([A-Za-z0-9._=-]{8,}) ]]; then
       new=${old/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}$key"}                # JSON/XML: swap only the key value
     else ktrace "  skip $f: existing content is not a plain key (len ${#old})"; return 1; fi
     # Feed the new content via STDIN (Termux reads it; su only writes). Reading a Termux-private file
@@ -649,7 +649,9 @@ put_key_file(){ # path keyfile key [create]
 write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key where its own Delta reads it)
   local key="$1" only="${3:-}" p f kt ok=0 bad=0 okc sdk=0 SDK=/storage/emulated/0/Delta/Internals/Cache/license
   local -a targets=() was=()
-  [[ "$key" =~ ^[A-Za-z0-9._=-]{1,512}$ ]] || { echo 'invalid key'; return 1; }
+  # length checked separately: Android's regex engine caps {m,n} at 255, so {1,512} was ALWAYS invalid there
+  # and every website push was rejected here (glibc allows it, which is why it passed off-phone)
+  [ ${#key} -ge 1 ] && [ ${#key} -le 512 ] && [[ "$key" =~ ^[A-Za-z0-9._=-]+$ ]] || { echo 'invalid key'; return 1; }
   exec_map
   # one Delta Shared clone chosen = all of them (they read the same key file, and a running one could write its old key back)
   [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
@@ -755,7 +757,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                   elif [ "$od" = 0 ]; then mkdir -p "$HOME/.deng"; : > "$HOME/.deng/noauto"; fi
                   echo 'settings saved';;
     set_key) local only=''; only=$(jq -r '.pkg // empty' <<<"$pl"); [ -n "$only" ] && { allowed "$only" || { echo 'unknown clone'; return 1; }; }
-             write_key "$(jq -r '.key' <<<"$pl")" "$(jq -r '.mode' <<<"$pl")" "$only";;
+             write_key "$(jq -r '.key' <<<"$pl")" "$(jq -r '.mode' <<<"$pl")" "$only" || ok=0;;   # a failed push must not ack as success
     set_packages) set_packages "$pl";;
     update_agent) # the website says which versions are current: keep trying until both are in (up to 5 minutes)
                   local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
