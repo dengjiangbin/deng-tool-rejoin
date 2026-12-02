@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-18"
-AGENT_LABEL="v4.19"
+AGENT_VERSION="2026.12.02-19"
+AGENT_LABEL="v4.20"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -889,6 +889,14 @@ cookie_signin(){
   who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
   [ -n "$uid" ] || { echo "cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
+  # THE KEY STEP: ask Roblox's own player-hydration-service for the SIGNED hydration blob (what the app checks to be
+  # "logged in"). Cookie auth, same call the app makes after login. If this returns the blob, a bare cookie -> session.
+  local hblob hsig hyd hcode
+  hyd=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Accept: application/json' \
+    -H 'User-Agent: Roblox/WinInet' 'https://apis.roblox.com/player-hydration-service/v1/players/signed' 2>/dev/null)
+  hcode=$(tail -n1 <<<"$hyd"); hyd=$(sed '$d' <<<"$hyd")
+  hblob=$(jq -r '.playerHydrationBlob // .PlayerHydrationBlob // .blob // .data.playerHydrationBlob // empty' <<<"$hyd" 2>/dev/null)
+  hsig=$(jq -r '.playerHydrationSignature // .PlayerHydrationSignature // .signature // .data.playerHydrationSignature // empty' <<<"$hyd" 2>/dev/null)
   local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
   [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
   local esc=${cookie//\'/\'\'}   # the cookie has no quotes, but be safe
@@ -923,15 +931,17 @@ cookie_signin(){
     local asown AW="$HOME/.ckas.json"; asown=$(root "stat -c '%u:%g' '$AS' 2>/dev/null"); rm -f "$AW" "$AW.n" 2>/dev/null
     root "cat '$AS' 2>/dev/null" > "$AW" 2>/dev/null
     if jq -e . "$AW" >/dev/null 2>&1; then
-      jq --arg u "$uname" --arg d "${udisp:-$uname}" --arg i "$uid" \
-        '.Username=$u | .DisplayName=$d | .UserId=$i | del(.CredentialValue)' "$AW" > "$AW.n" 2>/dev/null \
+      jq --arg u "$uname" --arg d "${udisp:-$uname}" --arg i "$uid" --arg hb "$hblob" --arg hs "$hsig" \
+        '.Username=$u | .DisplayName=$d | .UserId=$i | del(.CredentialValue)
+         | (if $hb != "" then .PlayerHydrationBlob=$hb else . end)
+         | (if $hs != "" then .PlayerHydrationSignature=$hs else . end)' "$AW" > "$AW.n" 2>/dev/null \
         && root "cp '$AW.n' '$AS'; chown ${asown:-0:0} '$AS' 2>/dev/null; chmod 600 '$AS' 2>/dev/null" 2>/dev/null && asok=1
     fi
     rm -f "$AW" "$AW.n" 2>/dev/null
   fi
   local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
-  echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) tmpl=${tmpl:-none}]"
+  echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) hydration=$([ -n "$hblob" ] && echo "GOT(${#hblob}c)" || echo "none(http $hcode)") tmpl=${tmpl:-none}]"
 }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
