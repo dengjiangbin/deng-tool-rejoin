@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-8"
-AGENT_LABEL="v4.9"
+AGENT_VERSION="2026.12.02-9"
+AGENT_LABEL="v4.10"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -628,6 +628,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
+               # Start All means a clean restart: close any clone already running first, so every one is opened fresh (not skipped)
+               { local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2; }
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^start:1'; then
                  for p in "${APPS[@]}"; do busy_mark "$p"; done
                  local t0; t0=$(date +%s); sleep 1
@@ -947,22 +949,23 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   echo; echo "===== COOKIE DB FORMAT (read-only; schema + masked sizes, never the value) ====="
   # the exact shape of each clone's sign-in store, so the Cookie bank can write a sign-in correctly later
+  local SQ; SQ=$(command -v sqlite3 2>/dev/null)
+  [ -z "$SQ" ] && { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }   # Termux sqlite3; run on a root-made copy (native env, no lib issues)
+  echo "sqlite3: ${SQ:-MISSING}"
   for p in "${APPS[@]}"; do
-    root 'b=/data/data/'"$p"'
-      sq=$(command -v sqlite3 2>/dev/null); [ -n "$sq" ] || sq=$(ls /system/bin/sqlite3 2>/dev/null | head -1)
-      for f in $b/app_webview/Default/Cookies $b/app_webview/Cookies $b/app_chrome/Default/Cookies; do
-        [ -e "$f" ] || continue
-        echo "--- '"$p"' : $f ($(stat -c %s "$f" 2>/dev/null) bytes) ---"
-        if [ -n "$sq" ]; then
-          cp "$f" /data/local/tmp/.ckp 2>/dev/null; cp "$f-wal" /data/local/tmp/.ckp-wal 2>/dev/null; cp "$f-journal" /data/local/tmp/.ckp-journal 2>/dev/null
-          echo "  schema:"; "$sq" /data/local/tmp/.ckp ".schema cookies" 2>&1 | sed "s/^/    /"
-          echo "  roblox rows [host|name|val_len|enc_len|enc_prefix]:"
-          "$sq" /data/local/tmp/.ckp "select host_key||char(124)||name||char(124)||length(value)||char(124)||length(encrypted_value)||char(124)||quote(substr(encrypted_value,1,4)) from cookies;" 2>&1 | grep -i roblox | head -20 | sed "s/^/    /"
-          rm -f /data/local/tmp/.ckp /data/local/tmp/.ckp-wal /data/local/tmp/.ckp-journal
-        else
-          echo "  sqlite3 MISSING on this phone; roblox host strings:"; strings "$f" 2>/dev/null | grep -i roblox | sort -u | head -10 | sed "s/^/    /"
-        fi
-      done' 2>/dev/null
+    for f in "/data/data/$p/app_webview/Default/Cookies" "/data/data/$p/app_webview/Cookies"; do
+      root "[ -e '$f' ]" 2>/dev/null || continue
+      echo "--- $p : $f ($(root "stat -c %s '$f' 2>/dev/null") bytes) ---"
+      if [ -n "$SQ" ]; then
+        root "cp '$f' /data/local/tmp/.ckp 2>/dev/null; cp '$f-wal' /data/local/tmp/.ckp-wal 2>/dev/null; cp '$f-journal' /data/local/tmp/.ckp-journal 2>/dev/null; chmod 666 /data/local/tmp/.ckp* 2>/dev/null" 2>/dev/null
+        echo "  schema:"; "$SQ" /data/local/tmp/.ckp ".schema cookies" 2>&1 | sed 's/^/    /'
+        echo "  roblox rows [host|name|val_len|enc_len|enc_prefix]:"
+        "$SQ" /data/local/tmp/.ckp "select host_key||char(124)||name||char(124)||length(value)||char(124)||length(encrypted_value)||char(124)||quote(substr(encrypted_value,1,4)) from cookies;" 2>&1 | grep -i roblox | head -20 | sed 's/^/    /'
+        root "rm -f /data/local/tmp/.ckp /data/local/tmp/.ckp-wal /data/local/tmp/.ckp-journal" 2>/dev/null
+      else
+        echo "  sqlite3 MISSING; roblox host strings:"; root "strings '$f' 2>/dev/null" 2>/dev/null | grep -i roblox | sort -u | head -10 | sed 's/^/    /'
+      fi
+    done
   done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
