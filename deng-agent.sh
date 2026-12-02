@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-44"
-AGENT_LABEL="v4.43"
+AGENT_VERSION="2026.12.02-45"
+AGENT_LABEL="v4.44"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -623,6 +623,7 @@ local_script_file(){ # name outfile
 key_files(){ # pkg -> plain/JSON key files Delta already uses for this clone (besides our cache file)
   # -iname so we catch whatever case this Delta build uses (license/License, in cache/ or Cache/)
   root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -iname license -o -iname .license -o -iname 'license.*' -o -iname key \) 2>/dev/null | head -12" 2>/dev/null; }
+ktrace(){ printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$BASE/.keytrace" 2>/dev/null; }   # key push trace (never the key itself)
 put_key_file(){ # path keyfile key [create]
   local f="$1" kt="$2" key="$3" create="${4:-}" old new t="$1.deng.$$.tmp" check
   if root "test -f '$f' && test ! -L '$f'" >/dev/null 2>&1; then
@@ -630,16 +631,19 @@ put_key_file(){ # path keyfile key [create]
     if [[ "$old" =~ ^[A-Za-z0-9._=-]*$ ]]; then new="$key"                    # plain key file: replace whole content
     elif [[ "$old" =~ ([\"\']?(license|key)[\"\']?[[:space:]]*[:=>][[:space:]]*[\"\']?)([A-Za-z0-9._=-]{8,512}) ]]; then
       new=${old/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}$key"}                # JSON/XML: swap only the key value
-    else return 1; fi
+    else ktrace "  skip $f: existing content is not a plain key (len ${#old})"; return 1; fi
     # Feed the new content via STDIN (Termux reads it; su only writes). Reading a Termux-private file
     # AS root is unreliable here (Magisk+SELinux) and silently produced EMPTY key files — the real bug.
     printf '%s' "$new" | root "(cp -p '$f' '$t' 2>/dev/null || cp '$f' '$t'); cat > '$t' && mv -f '$t' '$f'" >/dev/null 2>&1
     root "rm -f '$t'" >/dev/null 2>&1; check=$(root "cat '$f'" 2>/dev/null)
+    ktrace "  replace $f -> readback_len=${#check} want_len=${#new} match=$([ "$check" = "$new" ] && echo yes || echo no)"
     [ "$check" = "$new" ]
   elif [ -n "$create" ]; then
     # same proven method as script push: su only writes, Termux supplies the bytes on stdin
-    root "mkdir -p '${f%/*}' && test ! -L '${f%/*}' && cat > '$f'" < "$kt" >/dev/null 2>&1
-    [ "$(root "cat '$f'" 2>/dev/null)" = "$key" ]
+    local e; e=$(root "mkdir -p '${f%/*}' && test ! -L '${f%/*}' && cat > '$f'" < "$kt" 2>&1); local rc=$?
+    check=$(root "cat '$f'" 2>/dev/null)
+    ktrace "  create $f -> su rc=$rc err=[${e:0:160}] readback_len=${#check} want_len=${#key} match=$([ "$check" = "$key" ] && echo yes || echo no)"
+    [ "$check" = "$key" ]
   else return 1; fi
 }
 write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key where its own Delta reads it)
@@ -651,7 +655,8 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue
     case "$only" in '') targets+=("$p");; @sdelta) [ "${EXE[$p]:-}" = sdelta ] && targets+=("$p");; *) [ "$p" = "$only" ] && targets+=("$p");; esac; done
-  [ ${#targets[@]} -gt 0 ] || { echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
+  : > "$BASE/.keytrace"; ktrace "push: key_len=${#key} only=[${only}] apps=[${APPS[*]}] exec=[$(for p in "${APPS[@]}"; do printf '%s=%s ' "${p##*.}" "${EXE[$p]:-?}"; done)] targets=[${targets[*]}]"
+  [ ${#targets[@]} -gt 0 ] || { ktrace "  no targets"; echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
   kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" ); mkdir -p "$BASE/.keyput" 2>/dev/null
   for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; was+=("$p"); }; done
   [ ${#was[@]} -gt 0 ] && sleep 2
@@ -673,10 +678,13 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
     done < <(key_files "$p")
     if [ $okc = 1 ]; then ok=$((ok+1)); printf '%s' "$key" > "$BASE/.keyput/$p"; else bad=$((bad+1)); rm -f "$BASE/.keyput/$p"; fi
   done
+  for p in "${targets[@]}"; do ktrace "  after $p: $(root "ls -la '$EXT_ROOT/$p/files/gloop/external/Internals/' '$EXT_ROOT/$p/files/gloop/external/Internals/cache/' 2>&1" | tr '\n' '|' | cut -c1-600)"; done
+  ktrace "  keyfile kt=$kt exists=$([ -f "$kt" ] && echo yes || echo no) size=$(wc -c < "$kt" 2>/dev/null) | root sees: $(root "wc -c < '$kt'" 2>&1 | head -1)"
   rm -f "$kt"; root sync >/dev/null 2>&1
   DELAY=$(clone_delay)
   for p in "${was[@]}"; do open_one "$p"; [ "$p" = "${was[-1]}" ] || sleep "$DELAY"; done
   scan_key
+  ktrace "result ok=$ok bad=$bad restarted=${#was[@]}"
   echo "key saved on $ok clone(s)$([ $bad -gt 0 ] && echo ", failed on $bad")$([ ${#was[@]} -gt 0 ] && echo ", restarted ${#was[@]}")"
   [ $ok -gt 0 ] && [ $bad = 0 ]
 }
@@ -1412,6 +1420,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
+  echo; echo "===== LAST DELTA KEY PUSH (trace) ====="; cat "$BASE/.keytrace" 2>/dev/null || echo "  (no push since v4.44)"
   echo; echo "===== DELTA KEY FILES (per clone: mtime · size · key tail · path) ====="
   { exec_map 2>/dev/null; local _p _f _m _s _t _n
     for _p in "${APPS[@]}"; do
@@ -1481,6 +1490,7 @@ worker(){
     : > "$BASE/.cmd_at"; printf '%s %s %s\n' "$(date +%s)" "$id" "$act" > "$BASE/.wbusy"
     res=$(run_command "$act" "$pl"); rc=$?
     rm -f "$BASE/.wbusy"; : > "$BASE/.cmd_at"
+    say "← $act (#$id) $([ $rc = 0 ] && echo ok || echo FAILED): $(printf '%s' "$res" | tr '\n' ' ' | cut -c1-200)"
     case "$act" in set_key|set_packages) : > "$BASE/.rescan";; esac   # main loop re-reads key status + users right away
     api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
   done
