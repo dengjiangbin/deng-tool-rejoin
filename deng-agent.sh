@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-20"
-AGENT_LABEL="v4.21"
+AGENT_VERSION="2026.12.02-21"
+AGENT_LABEL="v4.22"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -676,6 +676,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
     quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")"; return $?;;
+    quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -820,6 +821,65 @@ cookie_check(){
     rm -f "$hf"
   done < <(jq -c '.cookies[]' <<<"$RESP" 2>/dev/null)
   [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
+}
+# --- UI helpers for hands-free Quick Sign-in (read the on-screen one-time code) ---
+# dump the foreground window's view tree (the clone must be on top) and hand back the XML
+ui_dump(){ root "uiautomator dump /data/local/tmp/wd.xml >/dev/null 2>&1; cat /data/local/tmp/wd.xml 2>/dev/null; rm -f /data/local/tmp/wd.xml 2>/dev/null"; }
+# every visible text / content-desc string, one per line
+ui_texts(){ printf '%s' "$1" | grep -oE '(text|content-desc)="[^"]*"' | sed -E 's/^[^"]*"//; s/"$//' | grep -v '^$'; }
+# pull a one-time code: a 5-8 char UPPERCASE alnum token containing at least one digit (skip obvious words)
+ui_code(){ ui_texts "$1" | grep -oE '[A-Z0-9]{5,8}' | grep -E '[0-9]' | grep -Eiv '^(ROBLOX|ROBUX|LOGIN|SIGNUP|SIGNIN)$' | head -1; }
+# bounds (4 ints, newline-separated) of the first node whose text/desc matches the regex ($2), case-insensitive
+ui_bounds(){ printf '%s' "$1" | tr '>' '\n' | grep -iE "(text|content-desc)=\"[^\"]*($2)[^\"]*\"" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+'; }
+# tap the centre of a bounds box (4 ints in $1)
+ui_tap(){ local n=($1); [ ${#n[@]} -ge 4 ] || return 1; local x=$(( (${n[0]}+${n[2]})/2 )) y=$(( (${n[1]}+${n[3]})/2 )); root "input tap $x $y" >/dev/null 2>&1; }
+
+# Fully hands-free Quick Sign-in. Launch an EMPTY clone, drive its login screen to request a one-time code,
+# READ the code off the screen, then approve it with a BANK COOKIE (enter+validate). The clone has been polling
+# Roblox since it showed the code, so it now logs ITSELF in — a real session bound to the clone's OWN device id.
+# This is the one path that turns a bare password-less cookie into a working native session on an empty clone.
+quick_auto(){
+  local pkg="$1" cid="$2"
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+  # 1) confirm the bank cookie is alive BEFORE we disturb the clone
+  local body cookie; body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
+  [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+  local who uid uname; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
+  [ -n "$uid" ] || { echo "bank cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
+  # 2) cold-start the clone to its login screen, on top
+  root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
+  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  # 3) wait for the login screen; tap "Log in with another device" if present; read the code when it shows
+  local code='' tapped=0 dump='' i b
+  for i in $(seq 1 9); do
+    sleep 3
+    dump=$(ui_dump); [ -n "$dump" ] || continue
+    code=$(ui_code "$dump"); [ -n "$code" ] && break
+    if [ "$tapped" = 0 ]; then
+      b=$(ui_bounds "$dump" 'another device|quick sign|quick log|log in with a|use a code|with a code|another logged')
+      [ -n "$b" ] && { ui_tap "$b"; tapped=1; sleep 2; }
+    fi
+  done
+  if [ -z "$code" ]; then
+    echo "no code read (tapped=$tapped, dump=$([ -n "$dump" ] && echo ok || echo empty)). screen: $(ui_texts "$dump" 2>/dev/null | tr '\n' '|' | cut -c1-280)"
+    return 1
+  fi
+  # 4) approve the code with the bank cookie — Roblox's own cross-device enter+validate
+  local base='https://apis.roblox.com/auth-token-service/v1/login' csrf
+  csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { echo "read code $code, but no csrf (bank cookie dead/flagged)"; return 1; }
+  local r1 c1 r2 c2
+  r1=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
+  c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
+  r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validate" 2>/dev/null)
+  c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
+  # 5) the clone polls and should now log itself in — watch appStorage for its identity to appear
+  local signed='' SL="/data/data/$pkg/files/appData/LocalStorage/appStorage.json" un2
+  for i in $(seq 1 7); do sleep 3; un2=$(root "cat '$SL' 2>/dev/null" | jq -r '.Username // empty' 2>/dev/null); [ -n "$un2" ] && { signed="$un2"; break; }; done
+  echo "quick-auto ${pkg##*.} code=$code -> enter=http$c1 $(jq -r '.status // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null) | clone=${signed:-not-signed-yet} (bank $uname)"
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
 # Quick Sign-in approver: the clone shows a code and polls Roblox; we use a BANK COOKIE (a logged-in web session)
