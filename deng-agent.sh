@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-19"
-AGENT_LABEL="v4.20"
+AGENT_VERSION="2026.12.02-20"
+AGENT_LABEL="v4.21"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -675,6 +675,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
+    quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -821,6 +822,31 @@ cookie_check(){
   [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
+# Quick Sign-in approver: the clone shows a code and polls Roblox; we use a BANK COOKIE (a logged-in web session)
+# to enter+validate that code, Roblox's own official cross-device flow. The clone then logs ITSELF in with a real
+# session — correct device pairing, no forging. This is how a bare cookie (no password) can log an empty clone in.
+quick_approve(){
+  local cid="$1" code="$2" cookie body
+  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+  code=$(printf '%s' "$code" | tr -cd 'A-Za-z0-9'); [ ${#code} -ge 4 ] || { echo 'bad code'; return 1; }
+  body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
+  [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+  local base='https://apis.roblox.com/auth-token-service/v1/login' csrf
+  # a tokenless authed POST 403s and hands back x-csrf-token in the headers
+  csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Content-Type: application/json' \
+    -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { echo "no csrf (cookie may be dead/flagged)"; return 1; }
+  # 1) enter the code -> links it to this cookie's account (status UserLinked)
+  local r1 c1; r1=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
+    -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
+  c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
+  # 2) validate -> approves it (status Validated); the polling clone then logs in
+  local r2 c2; r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
+    -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validate" 2>/dev/null)
+  c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
+  echo "quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null)"
+}
 # Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
 # (appStorage identity + the signed PlayerHydration proof + the webview cookie jar) into an empty clone, so it
 # boots already logged in as that account. Not a cookie — the real logged-in state. Target becomes the SAME account.
