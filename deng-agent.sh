@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-40"
+AGENT_VERSION="2026.12.02-42"
 AGENT_LABEL="v4.41"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -651,7 +651,7 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue
     case "$only" in '') targets+=("$p");; @sdelta) [ "${EXE[$p]:-}" = sdelta ] && targets+=("$p");; *) [ "$p" = "$only" ] && targets+=("$p");; esac; done
   [ ${#targets[@]} -gt 0 ] || { echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
-  kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" )
+  kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" ); mkdir -p "$BASE/.keyput" 2>/dev/null
   for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; was+=("$p"); }; done
   [ ${#was[@]} -gt 0 ] && sleep 2
   for p in "${targets[@]}"; do
@@ -659,7 +659,7 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
     # them, that would make the clone look like a per-clone Delta)
     if [ "${EXE[$p]:-}" = sdelta ]; then
       [ $sdk = 0 ] && { put_key_file "$SDK" "$kt" "$key" create && sdk=1 || sdk=2; }
-      [ $sdk = 1 ] && ok=$((ok+1)) || bad=$((bad+1)); continue
+      if [ $sdk = 1 ]; then ok=$((ok+1)); printf '%s' "$key" > "$BASE/.keyput/$p"; else bad=$((bad+1)); rm -f "$BASE/.keyput/$p"; fi; continue
     fi
     okc=0   # Delta in its own folder: its own key file(s). Write BOTH case variants of the cache dir —
     # Android paths are case-sensitive and different Delta builds read cache/ vs Cache/, so cover both.
@@ -670,7 +670,7 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
       case "$f" in "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license"|"$EXT_ROOT/$p/files/gloop/external/Internals/Cache/license") continue;; esac
       put_key_file "$f" "$kt" "$key" && okc=1
     done < <(key_files "$p")
-    [ $okc = 1 ] && ok=$((ok+1)) || bad=$((bad+1))
+    if [ $okc = 1 ]; then ok=$((ok+1)); printf '%s' "$key" > "$BASE/.keyput/$p"; else bad=$((bad+1)); rm -f "$BASE/.keyput/$p"; fi
   done
   rm -f "$kt"; root sync >/dev/null 2>&1
   DELAY=$(clone_delay)
@@ -773,17 +773,22 @@ scan_key(){
   local pkgs="${APPS[*]}" raw shared
   [ -n "$pkgs" ] || { KEYINFO='{}'; return; }
   raw=$(root "for p in $pkgs; do
-      for f in \$(find /storage/emulated/0/Android/data/\$p/files /data/data/\$p/files /data/data/\$p/shared_prefs -maxdepth 6 -type f \\( -name license -o -name .license -o -name 'license.*' -o -name '*license*.xml' \\) 2>/dev/null | head -20); do
+      for f in \$(find /storage/emulated/0/Android/data/\$p/files /data/data/\$p/files /data/data/\$p/shared_prefs -maxdepth 6 -type f \\( -iname license -o -iname .license -o -iname 'license.*' -o -iname '*license*.xml' \\) 2>/dev/null | head -20); do
         printf '%s\t%s\t' \"\$p\" \"\$f\"; head -c 2048 \"\$f\" 2>/dev/null | tr -d '\r\n\t\000'; echo
       done
     done" 2>/dev/null)
   shared=$(root "head -c 2048 /storage/emulated/0/Delta/Internals/Cache/license" 2>/dev/null | tr -d '\r\n\t\000')
-  exec_map; local arx='' sdl='' p; for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && arx+="$p "; [ "${EXE[$p]:-}" = sdelta ] && sdl+="$p "; done
+  # fallback: what we pushed per clone (a fresh Delta may move/consume the license file on restart,
+  # so remember the pushed key; a live license file still wins over this record when present)
+  local p pk; for p in "${APPS[@]}"; do [ -f "$BASE/.keyput/$p" ] || continue
+    pk=$(head -c 2048 "$BASE/.keyput/$p" 2>/dev/null | tr -d '\r\n\t\000'); [ -n "$pk" ] || continue
+    raw+=$'\n'"$p"$'\t'"PUSHED:$p"$'\t'"$pk"; done
+  exec_map; local arx='' sdl=''; for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && arx+="$p "; [ "${EXE[$p]:-}" = sdelta ] && sdl+="$p "; done
   KEYINFO=$(jq -Rnc --arg raw "$raw" --arg shared "$shared" --arg pkgs "$pkgs" --arg arx "$arx" --arg sdl "$sdl" '
     def keyof: if test("^[A-Za-z0-9._=-]{4,512}$") then .
                else ((capture("(?i)\"?(license|key)\"?\\s*[:=>]\\s*\"?(?<k>[A-Za-z0-9._=-]{8,512})") // {}).k) end;
     def tail4: if . == null then null else .[-4:] end;
-    def rank: if test("/gloop/external/Internals/cache/license$") then 0 elif startswith("/storage") then 1 else 2 end;
+    def rank: if startswith("PUSHED:") then 4 elif test("/gloop/external/Internals/cache/license$") then 0 elif startswith("/storage") then 1 else 2 end;
     ($shared | keyof) as $sk
     | ($raw | split("\n") | map(select(length>0) | split("\t") | {pkg:.[0], path:.[1], k:((.[2] // "") | keyof)}) | map(select(.k != null))) as $found
     | ($arx | split(" ") | map(select(length>0))) as $ax
@@ -793,7 +798,7 @@ scan_key(){
         | if ($sd | index([$p])) != null then {name: ($p | split(".") | last), pkg: $p, tail: ($sk|tail4), src: "shared"}
           else {name: ($p | split(".") | last), pkg: $p,
            tail: (if $f then ($f.k|tail4) else null end),
-           src: (if $f then (if ($f.path|rank) == 0 then "cache" else "delta" end) else null end)} end ] as $list
+           src: (if $f then (if ($f.path|startswith("PUSHED:")) then "pushed" elif ($f.path|rank) == 0 then "cache" else "delta" end) else null end)} end ] as $list
     | {shared: ($sk|tail4), list: $list, clones: ($list|map(select(.tail))|length), total: ($list|length),
        arceus: [ $ax[] | {name: (split(".") | last), pkg: .} ],
        tails: ($list|map(.tail)|map(select(.))|unique|.[:3]), same: (($list|map(.tail)|map(select(.))|unique|length) <= 1)}' 2>/dev/null) || KEYINFO='{}'
@@ -1406,6 +1411,18 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
+  echo; echo "===== DELTA KEY FILES (per clone: mtime · size · key tail · path) ====="
+  { exec_map 2>/dev/null; local _p _f _m _s _t _n
+    for _p in "${APPS[@]}"; do
+      echo "--- ${_p##*.} (exec=${EXE[$_p]:-?}) ---"; _n=0
+      while IFS= read -r _f; do [ -n "$_f" ] || continue; _n=$((_n+1))
+        _m=$(root "stat -c '%y' '$_f' 2>/dev/null" | cut -c1-19)
+        _s=$(root "stat -c '%s' '$_f' 2>/dev/null")
+        _t=$(root "head -c 2048 '$_f' 2>/dev/null" | tr -d '\r\n\t\000' | tail -c 4)
+        printf '  %s · %sb · …%s · %s\n' "${_m:-?}" "${_s:-?}" "${_t:-none}" "$_f"
+      done < <(root "find /storage/emulated/0/Android/data/$_p/files /data/data/$_p/files /data/data/$_p/shared_prefs -maxdepth 6 -type f \\( -iname license -o -iname '.license' -o -iname 'license.*' -o -iname '*license*.xml' \\) 2>/dev/null | head -20")
+      [ "$_n" = 0 ] && echo "  (no license file found)"
+    done; } 2>/dev/null
   echo; echo "===== ROBLOX APP DEEP LINKS (schemes/intents — are there login/auth hooks?) ====="
   { local _p; _p=$(printf '%s\n' "${APPS[@]}" 2>/dev/null | head -1)
     [ -n "${_p:-}" ] && root "dumpsys package '$_p' 2>/dev/null" | grep -iE 'scheme:|host:|android.intent.action.VIEW|authtok|auth-ticket|authentication|login|crossdevice|android.intent.category.BROWSABLE' | grep -vi 'permission' | sed 's/^ */  /' | sort -u | head -n 40
@@ -1463,7 +1480,7 @@ worker(){
     : > "$BASE/.cmd_at"; printf '%s %s %s\n' "$(date +%s)" "$id" "$act" > "$BASE/.wbusy"
     res=$(run_command "$act" "$pl"); rc=$?
     rm -f "$BASE/.wbusy"; : > "$BASE/.cmd_at"
-    [ "$act" = set_key ] && : > "$BASE/.rescan"      # main loop re-reads key status right away
+    case "$act" in set_key|set_packages) : > "$BASE/.rescan";; esac   # main loop re-reads key status + users right away
     api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
   done
 }
@@ -1567,7 +1584,7 @@ loop(){
   load_apps; hb_install
   while true; do
     load_apps
-    if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; fi
+    if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 3 ]; then mon_heal; fi
