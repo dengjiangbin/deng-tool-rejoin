@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.03-1"
-AGENT_LABEL="v4.48"
+AGENT_VERSION="2026.12.03-2"
+AGENT_LABEL="v4.49"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -931,8 +931,18 @@ quick_auto(){
   local me Z T; me=$(id -u)
   Z=$(command -v zbarimg 2>/dev/null); [ -n "$Z" ] || { pkg install -y zbar >/dev/null 2>&1; Z=$(command -v zbarimg 2>/dev/null); }
   T=$(command -v tesseract 2>/dev/null); [ -n "$T" ] || { pkg install -y tesseract >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); }
-  [ -n "$T" ] || { ql "RESULT: tesseract missing (needed to see the buttons)"; echo "the phone needs tesseract (pkg install tesseract) — couldn't install it"; return 1; }
-  ql "tools: tesseract=$("$T" --version 2>&1 | head -1 | cut -c1-40) zbar=${Z:+yes}${Z:-NO}"
+  # tesseract may be PRESENT but unable to link its shared libs (a partial Termux install/upgrade -> "CANNOT
+  # LINK EXECUTABLE"). command -v only proves the file exists, so verify it actually runs; repair if not.
+  tess_ok(){ [ -n "$T" ] && "$T" --version >/dev/null 2>&1; }
+  if [ -n "$T" ] && ! tess_ok; then
+    ql "tesseract broken: $("$T" --version 2>&1 | tr '\n' ' ' | cut -c1-180); repairing"
+    pkg install -y tesseract leptonica libpng libjpeg-turbo libtiff >/dev/null 2>&1
+    apt-get install -y --reinstall tesseract leptonica >/dev/null 2>&1
+    T=$(command -v tesseract 2>/dev/null)
+  fi
+  tess_ok || { ql "RESULT: tesseract unusable: $([ -n "$T" ] && "$T" --version 2>&1 | tr '\n' ' ' | cut -c1-180 || echo 'not installed')"
+    echo "tesseract is broken on ${pkg##*.}'s phone ($([ -n "$T" ] && echo 'CANNOT LINK / missing library' || echo 'not installed')) — on the cloud phone run: pkg install -y tesseract leptonica"; return 1; }
+  ql "tools: tesseract ok ($("$T" --version 2>&1 | head -1 | cut -c1-40)) zbar=${Z:+yes}${Z:-NO}"
   # cold-start the clone fresh so it opens on the login / account screen
   busy_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
   local launches=0 alive=0
