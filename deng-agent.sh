@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-2"
-AGENT_LABEL="v4.3"
+AGENT_VERSION="2026.12.02-3"
+AGENT_LABEL="v4.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -369,6 +369,23 @@ any_running(){ local p; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2
 # One time, for phones from before mon_want: a clone open and not stopped by hand means the monitor was meant to be on.
 mon_heal(){ local w="${C616_CFG%/*}/mon_want" m="${C616_CFG%/*}/.mon_want_v1" p
   [ -f "$TOOL" ] || return 0
+  # A real reboot is a fresh start: the "monitor wanted" memory from before the reboot is dropped (unless Auto Start is on),
+  # so clones stay closed until the user starts them, and starting one package then watches only that one. A background
+  # Termux kill is the SAME boot, not a reboot, so it still recovers below exactly as before.
+  local bf="${C616_CFG%/*}/mon_boot" nb ob up
+  nb=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
+  [[ "$nb" =~ ^[0-9]+$ ]] || { up=$(cut -d. -f1 /proc/uptime 2>/dev/null); [[ "$up" =~ ^[0-9]+$ ]] && nb=$(( $(date +%s) - up )); }
+  if [[ "$nb" =~ ^[0-9]+$ ]]; then
+    ob=$(cat "$bf" 2>/dev/null)
+    if [[ ! "$ob" =~ ^[0-9]+$ ]]; then printf '%s' "$nb" > "$bf"
+    elif [ "$(( nb > ob ? nb - ob : ob - nb ))" -gt 30 ]; then
+      printf '%s' "$nb" > "$bf"
+      if [ "$(cfg_num AUTOSTART 0)" != 1 ]; then
+        rm -f "$w"; rm -rf "${C616_CFG%/*}/busy" "${C616_CFG%/*}/opened" "${C616_CFG%/*}/rj"
+        MON_DEAD=0; return 0
+      fi
+    fi
+  fi
   if [ ! -f "$m" ]; then : > "$m"
     [ -f "$w" ] || for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && { : > "$w"; break; }; done; fi
   [ -f "$w" ] || { MON_DEAD=0; return 0; }
@@ -847,6 +864,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo; echo "===== MONITOR ====="
   echo "running    : $(mon_on)   heal misses: ${MON_DEAD:-0}"
   echo "hwid pin   : $(timeout 25 su -c 'cat /data/local/.deng_hwid_pin 2>/dev/null' 2>/dev/null | cut -c1-10)"
+  echo "mon_boot   : $(cat "$L/mon_boot" 2>/dev/null || echo '-')   now: $(sed -n 's/^btime //p' /proc/stat 2>/dev/null)"
   echo "mon_want   : $([ -f "$L/mon_want" ] && echo set || echo 'not set')   one-time check done: $([ -f "$L/.mon_want_v1" ] && echo yes || echo no)"
   echo "lock dir   : $(ls -la "$L/monitor.lock" 2>&1 | tr '\n' ' ')"
   for f in pid ver; do echo "lock $f   : $(cat "$L/monitor.lock/$f" 2>/dev/null || echo -)"; done
