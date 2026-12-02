@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-37"
-AGENT_LABEL="v4.38"
+AGENT_VERSION="2026.12.02-38"
+AGENT_LABEL="v4.39"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -498,7 +498,17 @@ auto_ps(){ local pkg="$1" place="$2"
   link=$(jq -r '.link // .joinScript.joinUrl // empty' <<<"$resp" 2>/dev/null)
   [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
   if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server on universe $uni"; printf '%s' "$dl"; return 0; fi
-  pslog "${pkg##*.}: create failed (likely not free / no robux): $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)"; return 0; }
+  pslog "${pkg##*.}: create failed (${pkg##*.}): $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)"
+  # create failed (e.g. error 30 = already at the free private-server cap). REUSE one the account already owns.
+  local pr purl pcode
+  pr=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" "https://games.roblox.com/v1/private-servers/my-private-servers?universeId=$uni&itemsPerPage=10" 2>/dev/null)
+  pslog "${pkg##*.}: my-private-servers: $(printf '%s' "$pr" | tr -d '\n' | cut -c1-220)"
+  purl=$(jq -r 'try ([.data[]? | select(((.game.universeId // .universeId // 0)|tostring)==("'"$uni"'"))] | .[0] | (.link // .joinScript.joinUrl // empty)) catch ""' <<<"$pr" 2>/dev/null)
+  pcode=$(jq -r 'try (.data[0] | (.accessCode // .privateServerLinkCode // empty)) catch ""' <<<"$pr" 2>/dev/null)
+  [ -n "$purl" ] && dl=$(to_deeplink "$purl" 2>/dev/null)
+  { [ -z "$dl" ] && [ -n "$pcode" ]; } && dl=$(to_deeplink "https://www.roblox.com/games/$place?privateServerLinkCode=$pcode" 2>/dev/null)
+  if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: reused an existing private server"; printf '%s' "$dl"; return 0; fi
+  pslog "${pkg##*.}: no reusable private server found (see my-private-servers above)"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
   if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is NOT already a private server
     local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
@@ -899,38 +909,51 @@ quick_auto(){
   # ql() keeps the LAST run's story in a file the diagnostic always prints (stderr logs can be cut off mid-run)
   ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }
   : > "$BASE/.quicklast"; ql "start ${pkg##*.} <- bank $uname ($uid)"
-  # 2) The clone is ALREADY on the Quick Sign-in code screen (you navigated it there). Read the code WITHOUT
-  #    uiautomator (Roblox is a GL surface it can't read): screencap captures the rendered pixels, then decode the
-  #    Option-1 QR (most reliable), else OCR the Option-2 code text, else scrape the clone's logs. No restart.
-  local code='' me shot="$BASE/qr.png" Z T; me=$(id -u)
-  root "pidof '$pkg'" >/dev/null 2>&1 || { ql "RESULT: clone not running"; echo "open ${pkg##*.} to the Quick Sign-in code screen first, then run this"; return 1; }
-  rm -f "$shot" 2>/dev/null
-  root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
-  [ -s "$shot" ] || { ql "RESULT: screencap failed"; echo "couldn't capture the screen"; return 1; }
-  ql "captured screen ($(stat -c %s "$shot" 2>/dev/null)b)"
-  # a) QR decode (zbar) — the QR encodes the login, far more reliable than OCR
+  # 2) Drive the clone to the Quick Sign-in code screen and read the code, WITHOUT uiautomator (Roblox is a GL
+  #    surface it can't read). screencap captures the rendered pixels; we OCR them to FIND the buttons and input-tap
+  #    their coordinates, loop until the code screen (QR) shows, then decode the QR. No typing, no injection.
+  local me Z T; me=$(id -u)
   Z=$(command -v zbarimg 2>/dev/null); [ -n "$Z" ] || { pkg install -y zbar >/dev/null 2>&1; Z=$(command -v zbarimg 2>/dev/null); }
-  if [ -n "$Z" ]; then
-    local qr; qr=$("$Z" --quiet --raw "$shot" 2>/dev/null | tr -d '\r')
-    ql "qr: $(printf '%s' "$qr" | tr '\n' ' ' | cut -c1-180)"
-    code=$(printf '%s' "$qr" | grep -oiE '[?&]code=[A-Za-z0-9]{4,10}' | grep -oE '[A-Za-z0-9]{4,10}$' | tail -1)
-    [ -n "$code" ] || code=$(printf '%s' "$qr" | grep -oE '[A-Z0-9]{5,8}' | tail -1)
-  else ql "qr: zbarimg unavailable"; fi
-  # b) OCR fallback (tesseract) — reads the Option-2 code as text
-  if [ -z "$code" ]; then
-    T=$(command -v tesseract 2>/dev/null); [ -n "$T" ] || { pkg install -y tesseract >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); }
-    if [ -n "$T" ]; then
-      local ocr; ocr=$("$T" "$shot" stdout 2>/dev/null | tr -d '\r')
-      ql "ocr tokens: $(printf '%s' "$ocr" | grep -oE '[A-Z0-9]{5,8}' | tr '\n' ' ' | cut -c1-120)"
-      code=$(printf '%s' "$ocr" | grep -oE '\b[A-Z0-9]{6}\b' | head -1)
-    else ql "ocr: tesseract unavailable"; fi
-  fi
-  # c) logs fallback
-  if [ -z "$code" ]; then local QCODE_RAW=''; code=$(clone_qcode "$pkg"); [ -n "$QCODE_RAW" ] && ql "logs: $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-200)"; fi
+  T=$(command -v tesseract 2>/dev/null); [ -n "$T" ] || { pkg install -y tesseract >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); }
+  [ -n "$T" ] || { ql "RESULT: tesseract missing (needed to see the buttons)"; echo "the phone needs tesseract (pkg install tesseract) — couldn't install it"; return 1; }
+  # cold-start the clone fresh so it opens on the login / account screen
+  busy_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
+  local launches=0 alive=0
+  while [ $launches -lt 2 ]; do launches=$((launches+1)); root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 5; root "pidof '$pkg'" >/dev/null 2>&1 && { alive=1; break; }; done
+  [ "$alive" = 1 ] || { ql "RESULT: clone crashes on launch"; echo "${pkg##*.} keeps crashing on launch — try another empty clone"; return 1; }
+  local code='' shot="$BASE/qr.png" i tsv tok
+  for i in $(seq 1 14); do
+    sleep 3
+    root "pidof '$pkg'" >/dev/null 2>&1 || { ql "iter $i: clone died"; break; }
+    rm -f "$shot" 2>/dev/null
+    root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
+    [ -s "$shot" ] || { ql "iter $i: screencap failed"; continue; }
+    # already on the code screen? the QR decodes straight to the code
+    if [ -n "$Z" ]; then local qr; qr=$("$Z" --quiet --raw "$shot" 2>/dev/null | tr -d '\r')
+      if [ -n "$qr" ]; then ql "iter $i: qr=$(printf '%s' "$qr" | tr '\n' ' ' | cut -c1-110)"
+        code=$(printf '%s' "$qr" | grep -oiE '[?&]code=[A-Za-z0-9]{4,10}' | grep -oE '[A-Za-z0-9]{4,10}$' | tail -1)
+        [ -n "$code" ] || code=$(printf '%s' "$qr" | grep -oE '[A-Z0-9]{5,8}' | tail -1)
+        [ -n "$code" ] && { ql "iter $i: got code $code from QR"; break; }
+      fi
+    fi
+    # OCR the screen to tokens with coordinates (tsv: ... left top width height conf text)
+    tsv=$("$T" "$shot" stdout tsv 2>/dev/null)
+    code=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12{print $12}' | grep -oE '^[A-Z0-9]{6}$' | head -1)
+    [ -n "$code" ] && { ql "iter $i: got code $code from OCR text"; break; }
+    tok=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12 && $12!=""{print $12}' | tr '\n' ' ' | cut -c1-150)
+    ql "iter $i: ocr=[$tok]"
+    # find a button and input-tap its centre. priority: reveal-code > sign-in/log-in > switch-account.
+    local tapped=0 pat xy
+    for pat in 'device|another|quick|code|withcode' 'signin|login|sign|log' 'addaccount|anotheraccount|switch|useanother'; do
+      xy=$(printf '%s' "$tsv" | awk -F'\t' -v p="$pat" 'NF>=12 && $12!=""{w=tolower($12); gsub(/[^a-z]/,"",w); if(w ~ p && w!="create" && w!="signup" && w!="up"){print int($7+$9/2)" "int($8+$10/2); exit}}')
+      [ -n "$xy" ] && { root "input tap ${xy% *} ${xy#* }" >/dev/null 2>&1; ql "iter $i: tapped '$pat' @ ${xy// /,}"; tapped=1; break; }
+    done
+    [ "$tapped" = 1 ] || { root "input swipe 540 1400 540 700 200" >/dev/null 2>&1; ql "iter $i: no button matched, scrolled"; }
+  done
   rm -f "$shot" 2>/dev/null
   if [ -z "$code" ]; then
-    ql "RESULT: no code found (QR+OCR+logs all empty) — is the Quick Sign-in code screen showing?"
-    echo "couldn't read the code — make sure ${pkg##*.} is showing the Quick Sign-in code screen (the one with the QR + Option 2 code)"
+    ql "RESULT: couldn't reach/read the code screen (see iter ocr lines above)"
+    echo "couldn't drive ${pkg##*.} to the code screen automatically — the button OCR/taps need tuning (check the diagnostic's ocr lines)"
     return 1
   fi
   ql "read code $code, approving with bank $uname"
