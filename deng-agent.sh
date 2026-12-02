@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-48"
-AGENT_LABEL="v4.47"
+AGENT_VERSION="2026.12.03-1"
+AGENT_LABEL="v4.48"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -932,6 +932,7 @@ quick_auto(){
   Z=$(command -v zbarimg 2>/dev/null); [ -n "$Z" ] || { pkg install -y zbar >/dev/null 2>&1; Z=$(command -v zbarimg 2>/dev/null); }
   T=$(command -v tesseract 2>/dev/null); [ -n "$T" ] || { pkg install -y tesseract >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); }
   [ -n "$T" ] || { ql "RESULT: tesseract missing (needed to see the buttons)"; echo "the phone needs tesseract (pkg install tesseract) — couldn't install it"; return 1; }
+  ql "tools: tesseract=$("$T" --version 2>&1 | head -1 | cut -c1-40) zbar=${Z:+yes}${Z:-NO}"
   # cold-start the clone fresh so it opens on the login / account screen
   busy_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
   local launches=0 alive=0
@@ -943,7 +944,8 @@ quick_auto(){
     root "pidof '$pkg'" >/dev/null 2>&1 || { ql "iter $i: clone died"; break; }
     rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
-    [ -s "$shot" ] || { ql "iter $i: screencap failed"; continue; }
+    [ -s "$shot" ] || { ql "iter $i: screencap failed (empty)"; continue; }
+    local shotsz; shotsz=$(wc -c < "$shot" 2>/dev/null)   # a black/blank GL-surface capture compresses to a few KB; a real screen is 100KB+
     # confine OCR + taps to THIS clone's window rectangle (grid tiles vary in size/position, so whole-screen
     # OCR would read and tap OTHER clones' buttons). Rect from the window manager; full screen if we can't get it.
     local RECT RX1 RY1 RX2 RY2
@@ -964,7 +966,7 @@ quick_auto(){
     code=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12 ~ /^[A-Z0-9]{6}$/ {cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print $12; exit}}')
     [ -n "$code" ] && { ql "iter $i: got code $code from OCR text"; break; }
     tok=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2)print $12}' | tr '\n' ' ' | cut -c1-150)
-    ql "iter $i: ocr=[$tok]"
+    ql "iter $i: shot=${shotsz:-?}B ocr=[$tok]"
     # find a button WITHIN this clone's rect and input-tap its centre. priority: reveal-code > sign-in > switch-account.
     local tapped=0 pat xy
     for pat in 'device|another|quick|code|withcode' 'signin|login|sign|log' 'addaccount|anotheraccount|switch|useanother'; do
