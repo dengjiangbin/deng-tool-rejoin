@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-21"
-AGENT_LABEL="v4.22"
+AGENT_VERSION="2026.12.02-22"
+AGENT_LABEL="v4.23"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -833,6 +833,10 @@ ui_code(){ ui_texts "$1" | grep -oE '[A-Z0-9]{5,8}' | grep -E '[0-9]' | grep -Ei
 ui_bounds(){ printf '%s' "$1" | tr '>' '\n' | grep -iE "(text|content-desc)=\"[^\"]*($2)[^\"]*\"" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+'; }
 # tap the centre of a bounds box (4 ints in $1)
 ui_tap(){ local n=($1); [ ${#n[@]} -ge 4 ] || return 1; local x=$(( (${n[0]}+${n[2]})/2 )) y=$(( (${n[1]}+${n[3]})/2 )); root "input tap $x $y" >/dev/null 2>&1; }
+# every CLICKABLE node's label (for diagnostics — tells us what the login screen actually offers)
+ui_clicks(){ printf '%s' "$1" | tr '>' '\n' | grep -i 'clickable="true"' | grep -oE '(text|content-desc)="[^"]+"' | sed -E 's/^[^"]*"//; s/"$//' | grep -v '^$' | sort -u | tr '\n' '|' | cut -c1-320; }
+# log to stderr so it lands in the agent log (the echoed result is captured for the panel and doesn't persist)
+logx(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >&2; }
 
 # Fully hands-free Quick Sign-in. Launch an EMPTY clone, drive its login screen to request a one-time code,
 # READ the code off the screen, then approve it with a BANK COOKIE (enter+validate). The clone has been polling
@@ -849,24 +853,36 @@ quick_auto(){
   local who uid uname; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
   [ -n "$uid" ] || { echo "bank cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
-  # 2) cold-start the clone to its login screen, on top
+  # 2) cold-start the clone to its login screen, on top. Mark it busy so code616's monitor doesn't rejoin it
+  #    mid-navigation (that tug-of-war is what leaves a clone bouncing on the login screen).
+  busy_mark "$pkg"
   root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
   root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
-  # 3) wait for the login screen; tap "Log in with another device" if present; read the code when it shows
-  local code='' tapped=0 dump='' i b
-  for i in $(seq 1 9); do
+  # 3) reach the one-time code. The clone may open on the account switcher ("Sign in to another account");
+  #    tap through to the login page, then tap its "log in with another device" option, which shows the code.
+  local code='' dump='' i b nav=0 quick=0 scrolled=0
+  for i in $(seq 1 14); do
     sleep 3
     dump=$(ui_dump); [ -n "$dump" ] || continue
     code=$(ui_code "$dump"); [ -n "$code" ] && break
-    if [ "$tapped" = 0 ]; then
-      b=$(ui_bounds "$dump" 'another device|quick sign|quick log|log in with a|use a code|with a code|another logged')
-      [ -n "$b" ] && { ui_tap "$b"; tapped=1; sleep 2; }
+    # the quick / another-device button on the login page -> tap it (goes to the code screen)
+    b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with|with a code|use a code')
+    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); logx "quick-auto ${pkg##*.}: tapped quick-login button"; sleep 2; continue; fi
+    # the account switcher -> get to the login page first
+    if [ "$nav" = 0 ]; then
+      b=$(ui_bounds "$dump" 'sign in to another|another account|add account|use another|switch account')
+      if [ -n "$b" ]; then ui_tap "$b"; nav=1; logx "quick-auto ${pkg##*.}: left account switcher"; sleep 2; continue; fi
     fi
+    # option may be below the fold -> scroll down once or twice and look again
+    if [ "$scrolled" -lt 2 ]; then root "input swipe 540 1500 540 500 200" >/dev/null 2>&1; scrolled=$((scrolled+1)); sleep 1; continue; fi
   done
   if [ -z "$code" ]; then
-    echo "no code read (tapped=$tapped, dump=$([ -n "$dump" ] && echo ok || echo empty)). screen: $(ui_texts "$dump" 2>/dev/null | tr '\n' '|' | cut -c1-280)"
+    local saw; saw=$(ui_clicks "$dump")
+    logx "quick-auto ${pkg##*.}: NO CODE (nav=$nav quick=$quick scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
+    echo "no code read (nav=$nav quick=$quick). buttons on screen: ${saw:-none}"
     return 1
   fi
+  logx "quick-auto ${pkg##*.}: read code $code, approving with bank $uname"
   # 4) approve the code with the bank cookie — Roblox's own cross-device enter+validate
   local base='https://apis.roblox.com/auth-token-service/v1/login' csrf
   csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
