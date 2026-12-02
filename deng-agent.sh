@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.03-4"
-AGENT_LABEL="v0.0.2"
+AGENT_VERSION="2026.12.03-5"
+AGENT_LABEL="v0.0.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1347,8 +1347,9 @@ pull_and_sync(){ api GET /api/device/config; [ "$HTTP" = 200 ] || return 1
 # MEMORY BOOST (Memory Mode Extreme): more clones fit in RAM.
 #  zram  - swap kept in compressed RAM, so pages a clone is not using shrink to about a third instead of Android
 #          killing a clone. Turned on once per boot (Android drops it on reboot); never touches a swap already set up.
-#  trim  - every 5 min Android is asked to free each running clone's cached memory (the game keeps running).
-# Each trim writes the clones' RAM before>after (MB) and the phone's free RAM to .memlog, shown in the diag.
+#  swap  - swappiness 100 while Extreme is on (the phone's own value comes back when it is off), so idle game memory
+#          moves to swap and RAM stays free. (Asking Android to trim Roblox was tried: Roblox frees nothing.)
+# Every 5 min the clones' RAM, free RAM and swap used go to .memlog, shown in the diag.
 MEMLOG="$BASE/.memlog"
 memlog(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M')" "$*" >> "$MEMLOG"; tail -n 40 "$MEMLOG" > "$MEMLOG.t" 2>/dev/null && mv "$MEMLOG.t" "$MEMLOG"; }
 zram_on(){ root '
@@ -1368,24 +1369,27 @@ zram_on(){ root '
   swapon $d >/dev/null 2>&1 || swapon -p 100 $d >/dev/null 2>&1 || { echo "swapon failed"; exit 1; }
   echo 100 > /proc/sys/vm/swappiness 2>/dev/null
   echo "zram on: $(awk "/zram/{print int(\$3/1024)}" /proc/swaps)MB"' 2>&1 | tail -n 1; }
-mem_trim(){ local list='' p out
+mem_sample(){ local list='' p out
   for p in "${APPS[@]}"; do allowed "$p" || continue; [ -f "$OFFD/$p" ] && continue; list+="$p "; done; [ -n "$list" ] || return 0
-  out=$(root "fa=\$(awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo); r=''
-    for p in $list; do i=\$(pidof \$p 2>/dev/null | cut -d' ' -f1); [ -n \"\$i\" ] || continue
-      a=\$(awk '/^VmRSS:/{print int(\$2/1024)}' /proc/\$i/status 2>/dev/null)
-      o=\$(am send-trim-memory \$p RUNNING_LOW 2>&1); case \"\$o\" in *rror*|*xception*) am send-trim-memory \$p MODERATE >/dev/null 2>&1;; esac
-      r=\"\$r \$p:\$i:\$a\"; done
-    sleep 3; t=''
-    for x in \$r; do p=\${x%%:*}; y=\${x#*:}; i=\${y%%:*}; a=\${y#*:}; b=\$(awk '/^VmRSS:/{print int(\$2/1024)}' /proc/\$i/status 2>/dev/null); t=\"\$t \${p##*.} \$a>\${b:-gone}\"; done
-    echo \"trim:\$t | free \$fa>\$(awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo)MB swap used \$(awk 'NR>1{s+=\$4} END{print int(s/1024)}' /proc/swaps)MB\"" 2>/dev/null)
+  out=$(root "t=''; for p in $list; do i=\$(pidof \$p 2>/dev/null | cut -d' ' -f1); [ -n \"\$i\" ] || continue
+      t=\"\$t \${p##*.} \$(awk '/^VmRSS:/{print int(\$2/1024)}' /proc/\$i/status 2>/dev/null)MB\"; done
+    echo \"ram:\$t | free \$(awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo)MB swap used \$(awk '/^SwapTotal:/{a=\$2} /^SwapFree:/{b=\$2} END{print int((a-b)/1024)}' /proc/meminfo)MB swappiness \$(cat /proc/sys/vm/swappiness)\"" 2>/dev/null)
   [ -n "$out" ] && memlog "$out"; }
-mem_boost(){ [ "$(cfg_num LITE 1)" = 1 ] && [ "$(cfg_num LITE3D 0)" = 1 ] || return 0   # Extreme only
-  local t; t=$(date +%s)
+SWP_ORIG="$BASE/.swappiness.orig"
+mem_boost(){ local t; t=$(date +%s)
+  if [ "$(cfg_num LITE 1)" != 1 ] || [ "$(cfg_num LITE3D 0)" != 1 ]; then   # not Extreme: put swappiness back once
+    [ -f "$SWP_ORIG" ] && { root "echo $(cat "$SWP_ORIG") > /proc/sys/vm/swappiness" >/dev/null 2>&1; memlog "left Extreme: swappiness back to $(cat "$SWP_ORIG")"; rm -f "$SWP_ORIG"; ZRAM_BOOT=''; }
+    return 0; fi
   if [ "${ZRAM_BOOT:-}" != "$(sed -n 's/^btime //p' /proc/stat)" ] && [ "$t" -ge "${ZRAM_NEXT:-0}" ]; then
-    local r; r=$(zram_on); memlog "$r"; ZRAM_NEXT=$((t+600))
-    case "$r" in "zram on"*|"zram already on"|"other swap"*) ZRAM_BOOT=$(sed -n 's/^btime //p' /proc/stat);; esac
+    local r; r=$(zram_on); ZRAM_NEXT=$((t+600))
+    case "$r" in "zram on"*|"zram already on"|"other swap"*)
+      ZRAM_BOOT=$(sed -n 's/^btime //p' /proc/stat)
+      # idle game memory goes to swap more willingly, so more RAM stays free for clones
+      local sw; sw=$(cat /proc/sys/vm/swappiness 2>/dev/null)
+      if [[ "$sw" =~ ^[0-9]+$ ]] && [ "$sw" -lt 100 ]; then [ -f "$SWP_ORIG" ] || echo "$sw" > "$SWP_ORIG"; root "echo 100 > /proc/sys/vm/swappiness" >/dev/null 2>&1; r="$r; swappiness $sw->$(cat /proc/sys/vm/swappiness 2>/dev/null)"; fi;;
+    esac; memlog "$r"
   fi
-  [ "$t" -ge "${TRIM_NEXT:-0}" ] && { TRIM_NEXT=$((t+300)); ( mem_trim ) </dev/null >/dev/null 2>&1 & }
+  [ "$t" -ge "${TRIM_NEXT:-0}" ] && { TRIM_NEXT=$((t+300)); ( mem_sample ) </dev/null >/dev/null 2>&1 & }
   return 0; }
 diag_mask(){ sed -E -e 's/(Bearer |TOKEN=|[Tt]oken[":= ]+)[A-Za-z0-9._-]{8,}/\1<hidden>/g' -e 's/(code=|linkCode=)[A-Za-z0-9_-]+/\1<hidden>/g' -e 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{26,}/\1…/g'; }
 diag_report(){ local L="${C616_CFG%/*}" p f
@@ -1400,7 +1404,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   for p in ro.product.manufacturer ro.product.model ro.build.version.release ro.build.version.sdk ro.product.cpu.abi; do echo "$p = $(getprop "$p" 2>/dev/null)"; done
   echo "termux     : ${TERMUX_VERSION:-?}, user $(id -un 2>/dev/null) ($(id -u 2>/dev/null)), root: $(root 'id -u' 2>/dev/null | head -1)"
   grep -E '^(MemTotal|MemFree|MemAvailable|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
-  echo "swap       : $(awk 'NR>1{printf "%s %dMB used %dMB; ", $1, $3/1024, $4/1024}' /proc/swaps 2>/dev/null)swappiness $(cat /proc/sys/vm/swappiness 2>/dev/null)"
+  echo "swap       : $(tail -n +2 /proc/swaps 2>/dev/null | tr -s ' \t' ' ' | tr '\n' ';')swappiness $(cat /proc/sys/vm/swappiness 2>/dev/null)"
   echo "memory boost (last):"; tail -n 8 "$MEMLOG" 2>/dev/null | sed 's/^/  /'
   echo "load       : $(cat /proc/loadavg 2>/dev/null)"
   df -h /data 2>/dev/null | tail -n 1
