@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-29"
-AGENT_LABEL="v4.30"
+AGENT_VERSION="2026.12.02-30"
+AGENT_LABEL="v4.31"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -673,6 +673,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
     quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")"; return $?;;
     quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -952,28 +953,13 @@ quick_approve(){
   # 2) CONFIRM -> moves the linked code to "Validated" so the clone logs itself in. The approver's confirm endpoint
   #    is undocumented and plain /validate 404s, so try the plausible paths (cookie+csrf, body {code}) and log each;
   #    stop at the first that reports status Validated. Re-calling enterCode is included (some flows confirm on 2nd call).
-  # "Grant Full Account Access" is the confirm button; the endpoint is undocumented. The preview body is
-  # {deviceInfo,location,...} with NO status, so the real confirm returns something DIFFERENT. Probe flag-on-enterCode
-  # variants (common Roblox pattern) and a few path names; log every full response; stop if any reports Validated.
-  local cc='' cand lbl m u b res c2 bodyv cstatus
-  for cand in \
-    "enterCode+isValidated|POST|$base/enterCode|{\"code\":\"$code\",\"isValidated\":true}" \
-    "enterCode+validated|POST|$base/enterCode|{\"code\":\"$code\",\"validated\":true}" \
-    "enterCode+grantFull|POST|$base/enterCode|{\"code\":\"$code\",\"grantFullAccess\":true}" \
-    "validate+isValidated|POST|$base/validate|{\"code\":\"$code\",\"isValidated\":true}" \
-    "verify|POST|$base/verify|{\"code\":\"$code\"}" \
-    "grant|POST|$base/grant|{\"code\":\"$code\"}" \
-    "validateCode|POST|$base/validateCode|{\"code\":\"$code\"}" \
-    "enterCode-PATCH|PATCH|$base/enterCode|{\"code\":\"$code\",\"isValidated\":true}" ; do
-    IFS='|' read -r lbl m u b <<<"$cand"
-    res=$(curl -sS -m 20 -w $'\n%{http_code}' -X "$m" -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
-      -H 'Content-Type: application/json' -d "$b" "$u" 2>/dev/null)
-    c2=$(tail -n1 <<<"$res"); res=$(sed '$d' <<<"$res"); bodyv=$(printf '%s' "$res" | tr -d '\n' | cut -c1-140)
-    cstatus=$(jq -r '.status // empty' <<<"$res" 2>/dev/null)
-    ql "confirm $lbl http$c2: ${cstatus:+status=$cstatus }$bodyv"
-    [ "$cstatus" = "Validated" ] && { cc="$lbl=Validated"; break; }
-  done
-  local out="quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | confirm=${cc:-none (see QUICK SIGN-IN log)}"
+  # 2) CONFIRM — PROVEN: POST validateCode {code} returns {} and moves the code to Validated; the polling clone
+  #    then logs ITSELF in with a real device-bound session. (enterCode is only the preview/link step.)
+  local r2 c2; r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
+    -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validateCode" 2>/dev/null)
+  c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
+  ql "validateCode http$c2: $(printf '%s' "$r2" | tr -d '\n' | cut -c1-200)"
+  local out="quick-approve $code: enter=http$c1 | validateCode=http$c2 -> $([ "$c2" = 200 ] && echo 'confirmed, clone logging in' || jq -r '.errors[0].message // "failed"' <<<"$r2" 2>/dev/null)"
   ql "RESULT: $out"; echo "$out"
 }
 # Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
@@ -1030,20 +1016,79 @@ cookie_capture(){
     echo "banked $uname ($uid) from ${pkg##*.}$(jq -e '.dup' <<<"$resp" >/dev/null 2>&1 && echo ' (already had it, now tagged on-device)')"
   else echo "capture save failed: $(jq -r '.error // "?"' <<<"$resp" 2>/dev/null)"; fi
 }
+# Fully-API Quick Sign-in — NO app UI, NO screen reading. The agent itself runs Roblox's Quick Login protocol for an
+# empty clone, presenting the CLONE's OWN device id (its RBXEventTrackerV2 browser id) on create + login so Roblox
+# mints a session bound to THIS clone; the bank cookie just approves (enterCode + validateCode). Then inject the fresh,
+# device-matched cookie the normal way. Works headless, even on clones that crash when launched (no launch to generate).
+quick_api(){
+  local pkg="$1" cid="$2"
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+  ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }
+  : > "$BASE/.quicklast"; ql "quick-api ${pkg##*.} <- bank cid $cid"
+  local body bank; body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  bank=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null); [ -n "$bank" ] || { echo 'cookie not found'; return 1; }
+  local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
+  [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
+  # read the CLONE's device-tracking cookie (RBXEventTrackerV2 carries its browserid = the clone's device identity)
+  local T="/data/data/$pkg/app_webview/Default/Cookies" me W et
+  root "[ -e '$T' ]" 2>/dev/null || { echo "open ${pkg##*.} once first (no cookie store)"; return 1; }
+  me=$(id -u); W="$HOME/.qapi.db"; rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; chown $me:$me '$W' '$W-wal' 2>/dev/null; chmod 600 '$W' '$W-wal' 2>/dev/null" 2>/dev/null
+  et=$("$SQ" "$W" "select value from cookies where host_key='.roblox.com' and name='RBXEventTrackerV2' limit 1" 2>/dev/null)
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  ql "clone device cookie: $([ -n "$et" ] && echo "present(${#et}c)" || echo MISSING)"
+  local base='https://apis.roblox.com/auth-token-service/v1/login' DEV=()
+  [ -n "$et" ] && DEV=(-H "Cookie: RBXEventTrackerV2=$et")
+  # 1) CREATE a code AS this clone's device
+  local cr code pkey; cr=$(curl -sS -m 20 -X POST "${DEV[@]}" "$base/create" 2>/dev/null)
+  code=$(jq -r '.code // empty' <<<"$cr" 2>/dev/null); pkey=$(jq -r '.privateKey // empty' <<<"$cr" 2>/dev/null)
+  { [ -n "$code" ] && [ -n "$pkey" ]; } || { ql "create failed: $(printf '%s' "$cr" | tr -d '\n' | cut -c1-140)"; echo 'create failed'; return 1; }
+  ql "created code $code"
+  # 2) APPROVE with the bank cookie (enterCode preview + validateCode confirm)
+  local csrf; csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$bank" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { ql 'approve: no csrf (bank dead/flagged)'; echo 'bank cookie dead/flagged'; return 1; }
+  curl -sS -m 20 -o /dev/null -H "Cookie: .ROBLOSECURITY=$bank" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null
+  local vc; vc=$(curl -sS -m 20 -w '%{http_code}' -o /dev/null -H "Cookie: .ROBLOSECURITY=$bank" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validateCode" 2>/dev/null)
+  ql "approve: validateCode http$vc"
+  # 3) wait for Validated, then LOG IN as this clone's device -> a fresh cookie bound to the clone
+  local st='' i; for i in $(seq 1 8); do sleep 2; st=$(curl -sS -m 15 -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"privateKey\":\"$pkey\"}" "$base/status" 2>/dev/null | jq -r '.status // empty' 2>/dev/null); [ "$st" = Validated ] && break; done
+  ql "status after approve: ${st:-none}"
+  [ "$st" = Validated ] || { echo "not validated (status=${st:-none})"; return 1; }
+  local lcsrf; lcsrf=$(curl -sS -m 15 -o /dev/null -D - -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d '{}' 'https://auth.roblox.com/v2/login' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  local hdrs newck; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST "${DEV[@]}" -H "x-csrf-token: $lcsrf" -H 'Content-Type: application/json' -d "{\"ctype\":\"AuthToken\",\"cvalue\":\"$code\",\"password\":\"$pkey\"}" 'https://auth.roblox.com/v2/login' 2>/dev/null | tr -d '\r')
+  newck=$(printf '%s' "$hdrs" | sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' | tail -1)
+  [ "${#newck}" -gt 50 ] || { ql "v2/login minted no cookie (csrf=$([ -n "$lcsrf" ] && echo ok || echo none))"; echo 'login minted no cookie'; return 1; }
+  ql "minted fresh device-bound cookie (${#newck}c)"
+  # 4) identity of the fresh cookie, then inject it into the clone via the proven path
+  local who uid uname udisp; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$newck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
+  [ -n "$uid" ] || { ql 'fresh cookie invalid'; echo 'fresh cookie invalid'; return 1; }
+  ql "cookie identity = $uname ($uid); injecting"
+  QA_CK="$newck" QA_UID="$uid" QA_UN="$uname" QA_UD="$udisp" cookie_signin "$pkg" direct
+  local rc=$?; ql "RESULT: quick-api ${pkg##*.} inject rc=$rc as $uname ($uid)"
+  return $rc
+}
 cookie_signin(){
   local pkg="$1" cid="$2" body cookie
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
-  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad request'; return 1; }
-  body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
-  cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
-  [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
-  # resolve who this cookie belongs to, straight from Roblox, BEFORE we touch the clone.
-  # the app decides "logged in?" from appStorage identity (Username/UserId), not the webview cookie,
-  # so we need the real id/name to write there. a bad/flagged cookie fails here and the clone is left alone.
   local who uid uname udisp
-  who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
-  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
-  [ -n "$uid" ] || { echo "cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
+  if [ "$cid" = direct ]; then
+    # quick_api hands us a freshly minted, device-bound cookie + identity via QA_* env; skip the server fetch
+    cookie="$QA_CK"; uid="$QA_UID"; uname="$QA_UN"; udisp="${QA_UD:-$QA_UN}"
+    { [ -n "$cookie" ] && [ -n "$uid" ]; } || { echo 'bad direct cookie'; return 1; }
+  else
+    [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad request'; return 1; }
+    body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+    cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
+    [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+    # resolve who this cookie belongs to, straight from Roblox, BEFORE we touch the clone.
+    # the app decides "logged in?" from appStorage identity (Username/UserId), not the webview cookie,
+    # so we need the real id/name to write there. a bad/flagged cookie fails here and the clone is left alone.
+    who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+    uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
+    [ -n "$uid" ] || { echo "cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
+  fi
   # THE KEY STEP: ask Roblox's own player-hydration-service for the SIGNED hydration blob (what the app checks to be
   # "logged in"). Cookie auth, same call the app makes after login. If this returns the blob, a bare cookie -> session.
   local hblob hsig hyd hcode
