@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-22"
-AGENT_LABEL="v4.23"
+AGENT_VERSION="2026.12.02-23"
+AGENT_LABEL="v4.24"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -858,28 +858,35 @@ quick_auto(){
   busy_mark "$pkg"
   root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
   root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
-  # 3) reach the one-time code. The clone may open on the account switcher ("Sign in to another account");
-  #    tap through to the login page, then tap its "log in with another device" option, which shows the code.
-  local code='' dump='' i b nav=0 quick=0 scrolled=0
-  for i in $(seq 1 14); do
+  # 3) reach the one-time code, whichever screen the clone opens on. An empty clone may land on the account
+  #    switcher ("All accounts"), a welcome screen ("Log In" / "Sign Up"), or the login form directly. Each loop
+  #    re-reads the screen and takes ONE step toward the code, in priority order, so any entry point converges.
+  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0
+  for i in $(seq 1 16); do
     sleep 3
     dump=$(ui_dump); [ -n "$dump" ] || continue
     code=$(ui_code "$dump"); [ -n "$code" ] && break
-    # the quick / another-device button on the login page -> tap it (goes to the code screen)
-    b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with|with a code|use a code')
-    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); logx "quick-auto ${pkg##*.}: tapped quick-login button"; sleep 2; continue; fi
-    # the account switcher -> get to the login page first
+    # a) the quick / another-device option (login form or welcome) -> this is what reveals the code
+    b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with a|with a code|use a code')
+    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); logx "quick-auto ${pkg##*.}: tapped quick-login"; sleep 2; continue; fi
+    # b) account switcher -> leave it for a fresh login (never tap Create / Sign Up)
     if [ "$nav" = 0 ]; then
       b=$(ui_bounds "$dump" 'sign in to another|another account|add account|use another|switch account')
       if [ -n "$b" ]; then ui_tap "$b"; nav=1; logx "quick-auto ${pkg##*.}: left account switcher"; sleep 2; continue; fi
     fi
-    # option may be below the fold -> scroll down once or twice and look again
+    # c) welcome screen -> tap a plain Log In / Sign In to reach the form (capped, so we don't keep hitting a
+    #    form's submit button; tapping an empty form's Log In is harmless, it just can't proceed)
+    if [ "$adv" -lt 2 ]; then
+      b=$(ui_bounds "$dump" 'log ?in|sign in')
+      if [ -n "$b" ]; then ui_tap "$b"; adv=$((adv+1)); logx "quick-auto ${pkg##*.}: tapped Log In to reach the form"; sleep 2; continue; fi
+    fi
+    # d) the option may be below the fold -> scroll down and look again
     if [ "$scrolled" -lt 2 ]; then root "input swipe 540 1500 540 500 200" >/dev/null 2>&1; scrolled=$((scrolled+1)); sleep 1; continue; fi
   done
   if [ -z "$code" ]; then
     local saw; saw=$(ui_clicks "$dump")
-    logx "quick-auto ${pkg##*.}: NO CODE (nav=$nav quick=$quick scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
-    echo "no code read (nav=$nav quick=$quick). buttons on screen: ${saw:-none}"
+    logx "quick-auto ${pkg##*.}: NO CODE (nav=$nav quick=$quick adv=$adv scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
+    echo "no code read (nav=$nav quick=$quick adv=$adv). buttons on screen: ${saw:-none}"
     return 1
   fi
   logx "quick-auto ${pkg##*.}: read code $code, approving with bank $uname"
