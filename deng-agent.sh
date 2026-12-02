@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-5"
-AGENT_LABEL="v4.6"
+AGENT_VERSION="2026.12.02-6"
+AGENT_LABEL="v4.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -776,18 +776,21 @@ cookie_check(){
     rm -f "$hf"
     body=$(curl -sS -m 20 -D "$hf" -H "Cookie: .ROBLOSECURITY=$ck" -H 'Accept: application/json' -w $'\n%{http_code}' 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null) || body=$'\n000'
     code=${body##*$'\n'}; body=${body%$'\n'*}
+    local pfx=0; case "$ck" in '_|WARNING:-DO-NOT-SHARE-THIS'*) pfx=1;; esac
+    local snip; snip=$(printf '%s' "$body" | tr -d '\n\r\t' | cut -c1-70)
+    local dbg="len=${#ck} pfx=$pfx code=$code body=$snip"
     if [ "$code" = 200 ]; then
       uid=$(jq -r '.id // empty' <<<"$body" 2>/dev/null); name=$(jq -r '.name // empty' <<<"$body" 2>/dev/null); disp=$(jq -r '.displayName // empty' <<<"$body" 2>/dev/null)
       [[ "$uid" =~ ^[0-9]+$ ]] || { rm -f "$hf"; continue; }
       av=$(curl -sS -m 15 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)
       newc=$(sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' "$hf" 2>/dev/null | tail -1)
-      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc}]' <<<"$results")
+      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" --arg dbg "$dbg" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc,dbg:$dbg}]' <<<"$results")
     elif [ "$code" = 401 ]; then
       # a clear "not authenticated" from Roblox: this cookie no longer works
-      results=$(jq -c --argjson id "$id" '. + [{id:$id,dead:true,code:401}]' <<<"$results")
+      results=$(jq -c --argjson id "$id" --arg dbg "$dbg" '. + [{id:$id,dead:true,code:401,dbg:$dbg}]' <<<"$results")
     else
       # blocked, rate-limited or a network hiccup (403/429/5xx/000): not proof the cookie is bad, report the code and retry later
-      results=$(jq -c --argjson id "$id" --argjson co "${code:-0}" '. + [{id:$id,code:($co|if type=="number" then . else 0 end)}]' <<<"$results")
+      results=$(jq -c --argjson id "$id" --argjson co "${code:-0}" --arg dbg "$dbg" '. + [{id:$id,code:($co|if type=="number" then . else 0 end),dbg:$dbg}]' <<<"$results")
     fi
     rm -f "$hf"
   done < <(jq -c '.cookies[]' <<<"$RESP" 2>/dev/null)
