@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-16"
-AGENT_LABEL="v4.17"
+AGENT_VERSION="2026.12.02-17"
+AGENT_LABEL="v4.18"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -673,6 +673,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
     cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -819,6 +820,31 @@ cookie_check(){
   [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
+# Option B capture: read a clone's LIVE on-device cookie (born from a real login on this phone) and bank it.
+# That cookie rotates back into any clone on this same phone with no password, because the device matches.
+cookie_capture(){
+  local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
+  [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
+  local T="/data/data/$pkg/app_webview/Default/Cookies"
+  root "[ -e '$T' ]" 2>/dev/null || { echo "no cookie store in ${pkg##*.} (log it in first)"; return 1; }
+  local me W ck; me=$(id -u); W="$HOME/.ckcap.db"
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; cp '$T-journal' '$W-journal' 2>/dev/null; chown $me:$me '$W' '$W-wal' '$W-journal' 2>/dev/null; chmod 600 '$W' '$W-wal' '$W-journal' 2>/dev/null" 2>/dev/null
+  ck=$("$SQ" "$W" "select value from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' order by length(value) desc limit 1" 2>/dev/null)
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.} has no account cookie (log it in first)"; return 1; }
+  local who uid uname udisp
+  who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
+  [ -n "$uid" ] || { echo "cookie in ${pkg##*.} not valid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null))"; return 1; }
+  local resp; resp=$(curl -sS -m 20 -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' \
+    -d "$(jq -nc --arg c "$ck" --argjson i "${uid:-null}" --arg n "$uname" --arg d "${udisp:-$uname}" '{cookie:$c,id:$i,name:$n,display:$d}')" \
+    "$SERVER/api/device/cookie-capture" 2>/dev/null)
+  if jq -e '.ok' <<<"$resp" >/dev/null 2>&1; then
+    echo "banked $uname ($uid) from ${pkg##*.}$(jq -e '.dup' <<<"$resp" >/dev/null 2>&1 && echo ' (already had it, now tagged on-device)')"
+  else echo "capture save failed: $(jq -r '.error // "?"' <<<"$resp" 2>/dev/null)"; fi
+}
 cookie_signin(){
   local pkg="$1" cid="$2" body cookie
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
