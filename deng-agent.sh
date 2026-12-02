@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-35"
-AGENT_LABEL="v4.36"
+AGENT_VERSION="2026.12.02-36"
+AGENT_LABEL="v4.37"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -873,6 +873,14 @@ ui_clicks(){ printf '%s' "$1" | tr '>' '\n' | grep -i 'clickable="true"' | grep 
 # log to stderr so it lands in the agent log (the echoed result is captured for the panel and doesn't persist)
 logx(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >&2; }
 
+# Read the clone's OWN quick-login code from its on-disk log files (the screen is a GL surface uiautomator can't read).
+# When the Roblox client requests a cross-device code it talks to auth-token-service; the code can surface in its logs.
+# Returns the newest code-looking token, and (via qcode_dump) leaves raw candidates in .quicklast for diagnosis.
+clone_qcode(){ local pkg="$1" d="/data/data/$pkg/files/appData/logs" files raw
+  files=$(root "ls -t $d/*.log $d/*.txt 2>/dev/null | head -6" 2>/dev/null); [ -n "$files" ] || return 0
+  raw=$(root "grep -rhoE '\"code\"[[:space:]]*:[[:space:]]*\"[A-Za-z0-9]{5,8}\"|auth-token-service[^ ]*|login/(create|enterCode|status)[^ ]*' $files 2>/dev/null | tail -60" 2>/dev/null)
+  QCODE_RAW=$(printf '%s' "$raw" | tr -d '\r' | tail -8)
+  printf '%s' "$raw" | grep -oE '"code"[[:space:]]*:[[:space:]]*"[A-Za-z0-9]{5,8}"' | grep -oE '[A-Za-z0-9]{5,8}"$' | tr -d '"' | tail -1; }
 # Fully hands-free Quick Sign-in. Launch an EMPTY clone, drive its login screen to request a one-time code,
 # READ the code off the screen, then approve it with a BANK COOKIE (enter+validate). The clone has been polling
 # Roblox since it showed the code, so it now logs ITSELF in — a real session bound to the clone's OWN device id.
@@ -911,10 +919,13 @@ quick_auto(){
   # 3) reach the one-time code, whichever screen the clone opens on. An empty clone may land on the account
   #    switcher ("All accounts"), a welcome screen ("Log In" / "Sign Up"), or the login form directly. Each loop
   #    re-reads the screen and takes ONE step toward the code, in priority order, so any entry point converges.
-  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0 probed=0
+  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0 probed=0 QCODE_RAW='' logprobed=0
   for i in $(seq 1 16); do
     sleep 3
     root "pidof '$pkg'" >/dev/null 2>&1 || { crashed=1; ql "clone died mid-navigation (crash)"; break; }
+    # FIRST try the clone's own logs (works even though the screen is unreadable)
+    code=$(clone_qcode "$pkg"); [ -n "$code" ] && { ql "iter $i: got code $code from logs"; break; }
+    if [ "$logprobed" = 0 ] && [ -n "$QCODE_RAW" ]; then logprobed=1; ql "log candidates: $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-300)"; fi
     dump=$(ui_dump); [ -n "$dump" ] || { ql "iter $i: empty screen read"; continue; }
     # one-time probe of what uiautomator actually sees — tells us if Roblox paints its own surface (no readable widgets)
     if [ "$probed" = 0 ]; then probed=1
@@ -942,6 +953,7 @@ quick_auto(){
   done
   if [ -z "$code" ]; then
     local saw; saw=$(ui_clicks "$dump")
+    [ -n "$QCODE_RAW" ] && ql "log tail (no code parsed): $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-320)"
     [ "$crashed" = 1 ] && { ql "RESULT: clone crashed mid-flow"; echo "quick-auto ${pkg##*.}: clone crashed during navigation — try another empty clone."; return 1; }
     ql "RESULT: no code (nav=$nav quick=$quick adv=$adv scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
     echo "no code read (nav=$nav quick=$quick adv=$adv). buttons on screen: ${saw:-none}"
@@ -955,13 +967,18 @@ quick_auto(){
   local r1 c1 r2 c2
   r1=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
   c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
-  r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validate" 2>/dev/null)
+  r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validateCode" 2>/dev/null)
   c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
   # 5) the clone polls and should now log itself in — watch appStorage for its identity to appear
   local signed='' SL="/data/data/$pkg/files/appData/LocalStorage/appStorage.json" un2
   for i in $(seq 1 7); do sleep 3; un2=$(root "cat '$SL' 2>/dev/null" | jq -r '.Username // empty' 2>/dev/null); [ -n "$un2" ] && { signed="$un2"; break; }; done
-  local out="quick-auto ${pkg##*.} code=$code -> enter=http$c1 $(jq -r '.status // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null) | clone=${signed:-not-signed-yet} (bank $uname)"
+  local out="quick-auto ${pkg##*.} code=$code -> enter=http$c1 | validateCode=http$c2 | clone=${signed:-not-signed-yet} (bank $uname)"
   ql "RESULT: $out"; echo "$out"
+  # confirmed + clone signed itself in -> take it into the game
+  if [ "$c2" = 200 ]; then
+    ( sleep 20; local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
+      if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi; ql "joined ${pkg##*.} into the game" ) >/dev/null 2>&1 &
+  fi
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
 # Quick Sign-in approver: the clone shows a code and polls Roblox; we use a BANK COOKIE (a logged-in web session)
