@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-30"
-AGENT_LABEL="v4.31"
+AGENT_VERSION="2026.12.02-31"
+AGENT_LABEL="v4.32"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1052,13 +1052,25 @@ quick_api(){
   local vc; vc=$(curl -sS -m 20 -w '%{http_code}' -o /dev/null -H "Cookie: .ROBLOSECURITY=$bank" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validateCode" 2>/dev/null)
   ql "approve: validateCode http$vc"
   # 3) wait for Validated, then LOG IN as this clone's device -> a fresh cookie bound to the clone
-  local st='' i; for i in $(seq 1 8); do sleep 2; st=$(curl -sS -m 15 -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"privateKey\":\"$pkey\"}" "$base/status" 2>/dev/null | jq -r '.status // empty' 2>/dev/null); [ "$st" = Validated ] && break; done
-  ql "status after approve: ${st:-none}"
-  [ "$st" = Validated ] || { echo "not validated (status=${st:-none})"; return 1; }
+  # validateCode http200 is the PROVEN "approved" signal (manual test). /status is best-effort confirmation only —
+  # some code states never surface a .status field even after a good approve, so it must NOT gate the login.
+  local st='' i raw
+  for i in $(seq 1 5); do
+    raw=$(curl -sS -m 15 -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"privateKey\":\"$pkey\"}" "$base/status" 2>/dev/null)
+    [ "$i" = 1 ] && ql "status raw: $(printf '%s' "$raw" | tr -d '\n' | cut -c1-160)"
+    st=$(jq -r '.status // empty' <<<"$raw" 2>/dev/null); [ "$st" = Validated ] && break; sleep 2
+  done
+  ql "status=${st:-none}; proceeding on validateCode=http$vc"
+  { [ "$st" = Validated ] || [ "$vc" = 200 ]; } || { echo "not approved (status=${st:-none}, validateCode=http$vc)"; return 1; }
+  # LOG IN as this clone's device -> a fresh cookie bound to the clone
   local lcsrf; lcsrf=$(curl -sS -m 15 -o /dev/null -D - -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d '{}' 'https://auth.roblox.com/v2/login' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
-  local hdrs newck; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST "${DEV[@]}" -H "x-csrf-token: $lcsrf" -H 'Content-Type: application/json' -d "{\"ctype\":\"AuthToken\",\"cvalue\":\"$code\",\"password\":\"$pkey\"}" 'https://auth.roblox.com/v2/login' 2>/dev/null | tr -d '\r')
+  local hdrs newck lc; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST "${DEV[@]}" -H "x-csrf-token: $lcsrf" -H 'Content-Type: application/json' -d "{\"ctype\":\"AuthToken\",\"cvalue\":\"$code\",\"password\":\"$pkey\"}" 'https://auth.roblox.com/v2/login' 2>/dev/null | tr -d '\r')
   newck=$(printf '%s' "$hdrs" | sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' | tail -1)
-  [ "${#newck}" -gt 50 ] || { ql "v2/login minted no cookie (csrf=$([ -n "$lcsrf" ] && echo ok || echo none))"; echo 'login minted no cookie'; return 1; }
+  if [ "${#newck}" -le 50 ]; then
+    lc=$(printf '%s' "$hdrs" | sed -n '1p' | tr -cd '0-9')
+    ql "v2/login no cookie (http${lc:-?}, csrf=$([ -n "$lcsrf" ] && echo ok || echo none)): $(printf '%s' "$hdrs" | grep -i -m1 'www-authenticate\|{' | cut -c1-120)"
+    echo 'login minted no cookie'; return 1
+  fi
   ql "minted fresh device-bound cookie (${#newck}c)"
   # 4) identity of the fresh cookie, then inject it into the clone via the proven path
   local who uid uname udisp; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$newck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
