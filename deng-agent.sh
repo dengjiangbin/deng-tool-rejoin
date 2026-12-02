@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-1"
-AGENT_LABEL="v4.2"
+AGENT_VERSION="2026.12.02-2"
+AGENT_LABEL="v4.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -885,6 +885,15 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] || continue
     root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 300 \"\$f\")\"; done" 2>/dev/null | head -20
+  done
+  echo; echo "===== LOGIN STORAGE (read-only; names and sizes only, never values) ====="
+  # where each clone keeps its Roblox sign-in, so the Cookie bank can sign clones in later. Nothing is changed or printed from inside.
+  for p in "${APPS[@]}"; do
+    echo "--- $p ---"
+    root "b=/data/data/$p; for f in \$b/app_webview/Default/Cookies \$b/app_webview/Cookies \$b/app_chrome/Default/Cookies \$b/files/appData/LocalStorage/RobloxCookies.dat \$b/files/appData/LocalStorage/appStorage.json \$b/shared_prefs/prefs.xml; do [ -e \"\$f\" ] && echo \"  have \$(stat -c '%s bytes %y' \"\$f\" 2>/dev/null | cut -c1-40)  \$f\"; done
+      echo '  files that mention the sign-in cookie (name only):'
+      timeout 20 grep -rl --exclude-dir=cache --exclude-dir=code_cache --exclude-dir=ota_rbxm_decompressed_cache --exclude-dir=rbx-storage -e ROBLOSECURITY \$b 2>/dev/null | head -12 | sed 's#^#    #'
+      ls -la \$b/files/appData/LocalStorage 2>/dev/null | head -12 | sed 's#^#  ls: #'" 2>/dev/null
   done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
