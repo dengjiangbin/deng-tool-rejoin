@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-32"
-AGENT_LABEL="v4.33"
+AGENT_VERSION="2026.12.02-33"
+AGENT_LABEL="v4.34"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -611,7 +611,8 @@ local_script_file(){ # name outfile
 # keeping the file's owner/permissions, read it back to verify, then start the clones
 # that were running again.
 key_files(){ # pkg -> plain/JSON key files Delta already uses for this clone (besides our cache file)
-  root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -name license -o -name .license -o -name 'license.*' \) 2>/dev/null | head -10" 2>/dev/null; }
+  # -iname so we catch whatever case this Delta build uses (license/License, in cache/ or Cache/)
+  root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -iname license -o -iname .license -o -iname 'license.*' -o -iname key \) 2>/dev/null | head -12" 2>/dev/null; }
 put_key_file(){ # path keyfile key [create]
   local f="$1" kt="$2" key="$3" create="${4:-}" old new t="$1.deng.$$.tmp" check
   if root "test -f '$f' && test ! -L '$f'" >/dev/null 2>&1; then
@@ -650,10 +651,13 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
       [ $sdk = 0 ] && { put_key_file "$SDK" "$kt" "$key" create && sdk=1 || sdk=2; }
       [ $sdk = 1 ] && ok=$((ok+1)) || bad=$((bad+1)); continue
     fi
-    okc=0   # Delta in its own folder: its own key file(s)
-    put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" "$kt" "$key" create && okc=1
+    okc=0   # Delta in its own folder: its own key file(s). Write BOTH case variants of the cache dir —
+    # Android paths are case-sensitive and different Delta builds read cache/ vs Cache/, so cover both.
+    local kc; for kc in cache Cache; do
+      put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/$kc/license" "$kt" "$key" create && okc=1
+    done
     while IFS= read -r f; do [ -n "$f" ] || continue
-      [ "$f" = "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license" ] && continue
+      case "$f" in "$EXT_ROOT/$p/files/gloop/external/Internals/cache/license"|"$EXT_ROOT/$p/files/gloop/external/Internals/Cache/license") continue;; esac
       put_key_file "$f" "$kt" "$key" && okc=1
     done < <(key_files "$p")
     [ $okc = 1 ] && ok=$((ok+1)) || bad=$((bad+1))
