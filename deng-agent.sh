@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-33"
-AGENT_LABEL="v4.34"
+AGENT_VERSION="2026.12.02-34"
+AGENT_LABEL="v4.35"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -494,7 +494,7 @@ auto_ps(){ local pkg="$1" place="$2"
   local ep="https://games.roblox.com/v1/games/vip-servers/$uni" csrf
   csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' -d '{}' "$ep" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
   [ -n "$csrf" ] || { pslog "${pkg##*.}: no csrf (cookie dead?)"; return 0; }
-  local resp link dl; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
+  local resp='' link='' dl=''; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
   link=$(jq -r '.link // .joinScript.joinUrl // empty' <<<"$resp" 2>/dev/null)
   [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
   if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server on universe $uni"; printf '%s' "$dl"; return 0; fi
@@ -1092,9 +1092,10 @@ quick_api(){
   # 3) wait for Validated, then LOG IN as this clone's device -> a fresh cookie bound to the clone
   # validateCode http200 is the PROVEN "approved" signal (manual test). /status is best-effort confirmation only —
   # some code states never surface a .status field even after a good approve, so it must NOT gate the login.
-  local st='' i raw
+  local st='' i raw scsrf=''
+  scsrf=$(curl -sS -m 15 -o /dev/null -D - -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d '{}' "$base/status" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
   for i in $(seq 1 5); do
-    raw=$(curl -sS -m 15 -X POST "${DEV[@]}" -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"privateKey\":\"$pkey\"}" "$base/status" 2>/dev/null)
+    raw=$(curl -sS -m 15 -X POST "${DEV[@]}" -H "x-csrf-token: $scsrf" -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"privateKey\":\"$pkey\"}" "$base/status" 2>/dev/null)
     [ "$i" = 1 ] && ql "status raw: $(printf '%s' "$raw" | tr -d '\n' | cut -c1-160)"
     st=$(jq -r '.status // empty' <<<"$raw" 2>/dev/null); [ "$st" = Validated ] && break; sleep 2
   done
