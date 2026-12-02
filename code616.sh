@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # code616 __C616_PACKED__  (terenkripsi; ubah hanya lewat menu Update)
-CODE616_VERSION="2026.12.02-8"
-CODE616_LABEL="v5.4"
+CODE616_VERSION="2026.12.03-1"
+CODE616_LABEL="v0.0.1"
 set -u
 __self=$(readlink -f "$0" 2>/dev/null) || __self="$0"
 __base="${HOME}/.code616"; __rtd="$__base/rt"
