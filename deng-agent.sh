@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-31"
-AGENT_LABEL="v4.32"
+AGENT_VERSION="2026.12.02-32"
+AGENT_LABEL="v4.33"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -224,8 +224,8 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -471,7 +471,41 @@ target_url(){ canon_url "$(local_target)"; }
 PKG_LINKS="${C616_CFG%/*}/pkg_links"
 pkg_target(){ [ -f "$PKG_LINKS" ] && awk -v p="$1" '$1==p{print $2; exit}' "$PKG_LINKS"; }
 want_target(){ local t; t=$(pkg_target "$1"); [ -n "$t" ] && printf '%s' "$t" || local_target; }   # package link, else the phone's link
-want_url(){ canon_url "$(want_target "$1")"; }
+# AUTO PRIVATE SERVER: when a clone has no private-server target and the toggle is on, make the clone create its OWN
+# free private server on the game it's set to and farm there alone. 1 package = 1 private server, cached & reused.
+PS_CACHE="${C616_CFG%/*}/ps_cache"
+pslog(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.pslast"; }
+ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies" me W v SQ
+  SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || return 1
+  root "[ -e '$T' ]" 2>/dev/null || return 1
+  me=$(id -u); W="$HOME/.pswork.db"; rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; chown $me:$me '$W' '$W-wal' 2>/dev/null; chmod 600 '$W' '$W-wal' 2>/dev/null" 2>/dev/null
+  v=$("$SQ" "$W" "select value from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' limit 1" 2>/dev/null)
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  [ -n "$v" ] && printf '%s' "$v"; }
+auto_ps(){ local pkg="$1" place="$2"
+  [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
+  mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg" c
+  if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { printf '%s' "$c"; return 0; }; fi
+  local ck; ck=$(ps_clone_cookie "$pkg") || { pslog "${pkg##*.}: no clone cookie (sign it in first)"; return 0; }
+  [ -n "$ck" ] || { pslog "${pkg##*.}: not signed in"; return 0; }
+  local uni; uni=$(curl -sS -m 15 "https://apis.roblox.com/universes/v1/places/$place/universe" 2>/dev/null | jq -r '.universeId // empty' 2>/dev/null)
+  [[ "$uni" =~ ^[0-9]+$ ]] || { pslog "${pkg##*.}: place $place -> no universe"; return 0; }
+  local ep="https://games.roblox.com/v1/games/vip-servers/$uni" csrf
+  csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' -d '{}' "$ep" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { pslog "${pkg##*.}: no csrf (cookie dead?)"; return 0; }
+  local resp link dl; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
+  link=$(jq -r '.link // .joinScript.joinUrl // empty' <<<"$resp" 2>/dev/null)
+  [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
+  if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server on universe $uni"; printf '%s' "$dl"; return 0; fi
+  pslog "${pkg##*.}: create failed (likely not free / no robux): $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)"; return 0; }
+want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
+  if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is NOT already a private server
+    local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
+    [ -n "$place" ] || place=$(cfg_get PLACE_ID)
+    local ap; ap=$(auto_ps "$pkg" "$place"); [ -n "$ap" ] && t="ps|$ap"
+  fi
+  canon_url "$t"; }
 write_pkg_links(){ local cfg="$1" tmp="$PKG_LINKS.agent.$$" n=0 p one t
   mkdir -p "${PKG_LINKS%/*}"; : > "$tmp"
   while IFS= read -r p; do allowed "$p" || continue
@@ -689,7 +723,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 300; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
-                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1
                   # low memory mode: write the new choice into every clone now (their script reads it every 5 s)
                   [ -f "$TOOL" ] && timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1
                   # Auto Start needs DENG to open with Termux: make sure that is on as well
@@ -1334,6 +1368,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   echo; echo "===== QUICK SIGN-IN (last run) ====="
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
+  echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
+  if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
   echo "as root:"; root "ps -A -o PID,PPID,USER,RSS,ETIME,ARGS 2>/dev/null | grep -E 'code616|monitor-loop|com.moons' | grep -v grep" 2>/dev/null | head -n 30
