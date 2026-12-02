@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-27"
-AGENT_LABEL="v4.28"
+AGENT_VERSION="2026.12.02-28"
+AGENT_LABEL="v4.29"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -949,12 +949,24 @@ quick_approve(){
     -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
   c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
   ql "enterCode http$c1: $(printf '%s' "$r1" | tr -d '\n' | cut -c1-320)"
-  # 2) validate -> approves it (status Validated); the polling clone then logs in
-  local r2 c2; r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
-    -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validate" 2>/dev/null)
-  c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
-  ql "validate http$c2: $(printf '%s' "$r2" | tr -d '\n' | cut -c1-320)"
-  local out="quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null)"
+  # 2) CONFIRM -> moves the linked code to "Validated" so the clone logs itself in. The approver's confirm endpoint
+  #    is undocumented and plain /validate 404s, so try the plausible paths (cookie+csrf, body {code}) and log each;
+  #    stop at the first that reports status Validated. Re-calling enterCode is included (some flows confirm on 2nd call).
+  local cc='' cand m u b res c2 bodyv cstatus
+  for cand in \
+    "POST|$base/validate|{\"code\":\"$code\"}" \
+    "POST|$base/confirm|{\"code\":\"$code\"}" \
+    "POST|$base/approve|{\"code\":\"$code\"}" \
+    "POST|$base/enterCode|{\"code\":\"$code\"}" ; do
+    IFS='|' read -r m u b <<<"$cand"
+    res=$(curl -sS -m 20 -w $'\n%{http_code}' -X "$m" -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
+      -H 'Content-Type: application/json' -d "$b" "$u" 2>/dev/null)
+    c2=$(tail -n1 <<<"$res"); res=$(sed '$d' <<<"$res"); bodyv=$(printf '%s' "$res" | tr -d '\n' | cut -c1-120)
+    cstatus=$(jq -r '.status // empty' <<<"$res" 2>/dev/null)
+    ql "confirm ${u##*/}($m) http$c2: ${cstatus:+status=$cstatus }$bodyv"
+    [ "$cstatus" = "Validated" ] && { cc="${u##*/}=Validated"; break; }
+  done
+  local out="quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | confirm=${cc:-none (see QUICK SIGN-IN log)}"
   ql "RESULT: $out"; echo "$out"
 }
 # Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
