@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-38"
-AGENT_LABEL="v4.39"
+AGENT_VERSION="2026.12.02-39"
+AGENT_LABEL="v4.40"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -928,6 +928,13 @@ quick_auto(){
     rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     [ -s "$shot" ] || { ql "iter $i: screencap failed"; continue; }
+    # confine OCR + taps to THIS clone's window rectangle (grid tiles vary in size/position, so whole-screen
+    # OCR would read and tap OTHER clones' buttons). Rect from the window manager; full screen if we can't get it.
+    local RECT RX1 RY1 RX2 RY2
+    RECT=$(root "dumpsys window windows 2>/dev/null" | tr -d '\r' | awk -v p="$pkg" 'index($0,p){f=1} f && match($0,/\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]/){s=substr($0,RSTART,RLENGTH); gsub(/[\[\],]/," ",s); print s; exit}')
+    read -r RX1 RY1 RX2 RY2 <<<"$RECT"
+    { [[ "${RX1:-}" =~ ^[0-9]+$ ]] && [[ "${RX2:-}" =~ ^[0-9]+$ ]] && [ "$RX2" -gt "$RX1" ]; } || { RX1=0; RY1=0; RX2=99999; RY2=99999; }
+    [ "$i" = 1 ] && ql "clone window rect: $RX1,$RY1 - $RX2,$RY2"
     # already on the code screen? the QR decodes straight to the code
     if [ -n "$Z" ]; then local qr; qr=$("$Z" --quiet --raw "$shot" 2>/dev/null | tr -d '\r')
       if [ -n "$qr" ]; then ql "iter $i: qr=$(printf '%s' "$qr" | tr '\n' ' ' | cut -c1-110)"
@@ -938,17 +945,17 @@ quick_auto(){
     fi
     # OCR the screen to tokens with coordinates (tsv: ... left top width height conf text)
     tsv=$("$T" "$shot" stdout tsv 2>/dev/null)
-    code=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12{print $12}' | grep -oE '^[A-Z0-9]{6}$' | head -1)
+    code=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12 ~ /^[A-Z0-9]{6}$/ {cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print $12; exit}}')
     [ -n "$code" ] && { ql "iter $i: got code $code from OCR text"; break; }
-    tok=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12 && $12!=""{print $12}' | tr '\n' ' ' | cut -c1-150)
+    tok=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2)print $12}' | tr '\n' ' ' | cut -c1-150)
     ql "iter $i: ocr=[$tok]"
-    # find a button and input-tap its centre. priority: reveal-code > sign-in/log-in > switch-account.
+    # find a button WITHIN this clone's rect and input-tap its centre. priority: reveal-code > sign-in > switch-account.
     local tapped=0 pat xy
     for pat in 'device|another|quick|code|withcode' 'signin|login|sign|log' 'addaccount|anotheraccount|switch|useanother'; do
-      xy=$(printf '%s' "$tsv" | awk -F'\t' -v p="$pat" 'NF>=12 && $12!=""{w=tolower($12); gsub(/[^a-z]/,"",w); if(w ~ p && w!="create" && w!="signup" && w!="up"){print int($7+$9/2)" "int($8+$10/2); exit}}')
+      xy=$(printf '%s' "$tsv" | awk -F'\t' -v p="$pat" -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{w=tolower($12); gsub(/[^a-z]/,"",w); cx=$7+$9/2; cy=$8+$10/2; if(w ~ p && w!="create" && w!="signup" && w!="up" && cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print int(cx)" "int(cy); exit}}')
       [ -n "$xy" ] && { root "input tap ${xy% *} ${xy#* }" >/dev/null 2>&1; ql "iter $i: tapped '$pat' @ ${xy// /,}"; tapped=1; break; }
     done
-    [ "$tapped" = 1 ] || { root "input swipe 540 1400 540 700 200" >/dev/null 2>&1; ql "iter $i: no button matched, scrolled"; }
+    [ "$tapped" = 1 ] || { local mx=$(((RX1+RX2)/2)) ya=$(((RY1+RY2*2)/3)) yb=$(((RY1*2+RY2)/3)); [ "$RX2" = 99999 ] && { mx=540 ya=1400 yb=700; }; root "input swipe $mx $ya $mx $yb 200" >/dev/null 2>&1; ql "iter $i: no button matched, scrolled in rect"; }
   done
   rm -f "$shot" 2>/dev/null
   if [ -z "$code" ]; then
