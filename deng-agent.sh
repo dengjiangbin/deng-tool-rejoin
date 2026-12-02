@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-26"
-AGENT_LABEL="v4.27"
+AGENT_VERSION="2026.12.02-27"
+AGENT_LABEL="v4.28"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -930,25 +930,32 @@ quick_auto(){
 # session — correct device pairing, no forging. This is how a bare cookie (no password) can log an empty clone in.
 quick_approve(){
   local cid="$1" code="$2" cookie body
+  ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }   # keep the full story in the diagnostic
   [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
   code=$(printf '%s' "$code" | tr -cd 'A-Za-z0-9'); [ ${#code} -ge 4 ] || { echo 'bad code'; return 1; }
+  : > "$BASE/.quicklast"; ql "quick-approve code=$code cid=$cid"
   body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
   cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
-  [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+  [ -n "$cookie" ] || { ql 'cookie not found'; echo 'cookie not found'; return 1; }
+  local who uname; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); ql "bank cookie = ${uname:-unknown}"
   local base='https://apis.roblox.com/auth-token-service/v1/login' csrf
   # a tokenless authed POST 403s and hands back x-csrf-token in the headers
   csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Content-Type: application/json' \
     -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
-  [ -n "$csrf" ] || { echo "no csrf (cookie may be dead/flagged)"; return 1; }
+  [ -n "$csrf" ] || { ql 'no csrf (cookie dead/flagged)'; echo "no csrf (cookie may be dead/flagged)"; return 1; }
   # 1) enter the code -> links it to this cookie's account (status UserLinked)
   local r1 c1; r1=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
     -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/enterCode" 2>/dev/null)
   c1=$(tail -n1 <<<"$r1"); r1=$(sed '$d' <<<"$r1")
+  ql "enterCode http$c1: $(printf '%s' "$r1" | tr -d '\n' | cut -c1-320)"
   # 2) validate -> approves it (status Validated); the polling clone then logs in
   local r2 c2; r2=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
     -H 'Content-Type: application/json' -d "{\"code\":\"$code\"}" "$base/validate" 2>/dev/null)
   c2=$(tail -n1 <<<"$r2"); r2=$(sed '$d' <<<"$r2")
-  echo "quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null)"
+  ql "validate http$c2: $(printf '%s' "$r2" | tr -d '\n' | cut -c1-320)"
+  local out="quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | validate=http$c2 $(jq -r '.status // empty' <<<"$r2" 2>/dev/null) $(jq -r '.errors[0].message // empty' <<<"$r2" 2>/dev/null)"
+  ql "RESULT: $out"; echo "$out"
 }
 # Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
 # (appStorage identity + the signed PlayerHydration proof + the webview cookie jar) into an empty clone, so it
