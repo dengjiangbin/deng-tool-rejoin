@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-13"
-AGENT_LABEL="v4.14"
+AGENT_VERSION="2026.12.02-14"
+AGENT_LABEL="v4.15"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -439,7 +439,9 @@ top_other(){ local p i a k; for p in "${APPS[@]}"; do [ "$p" = "$1" ] && continu
     [ "${a:-0}" -ge 900 ] && [ "${k:-0}" -lt 256000 ] && continue; printf '%s' "$p"; return 0; done; return 1; }
 home_on_top(){ root "dumpsys window windows 2>/dev/null | grep -m1 mCurrentFocus" 2>/dev/null | grep -qi 'launcher'; }
 quiet_stop(){ local o; o=$(top_other "$1")
-  [ -n "$o" ] && { root "monkey -p '$o' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }
+  # bring the other clone forward WITHOUT a launcher intent (that would send Roblox back to the lobby): reorder its existing task to front
+  [ -n "$o" ] && { local comp; comp=$(root "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER '$o' 2>/dev/null | tail -1")
+    if [ -n "$comp" ] && [[ "$comp" == */* ]]; then root "am start -n '$comp' -f 0x10020000" >/dev/null 2>&1; else root "monkey -p '$o' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi; sleep 1; }
   root "am force-stop '$1'" >/dev/null 2>&1 || true
   [ -n "$o" ] && { sleep 1; home_on_top && raise_others "$1"; }; return 0; }
 termux_front(){ root "am start -n com.termux/com.termux.app.TermuxActivity" >/dev/null 2>&1 || true; }
@@ -828,14 +830,15 @@ cookie_signin(){
   [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
   local esc=${cookie//\'/\'\'}   # the cookie has no quotes, but be safe
   local now nowc expc; now=$(date +%s); nowc=$(( (now + 11644473600) * 1000000 )); expc=$(( (now + 400*86400 + 11644473600) * 1000000 ))
-  # take the column layout from a clone that is already signed in (same device), else sane Chromium defaults
-  local tfsk='' pathv='/' sec=1 http=1 hasx=1 pers=1 prio=1 ss=-1 sch=2 port=443 isp=0 Lp Ldb row exp2
+  # copy the EXACT column layout from a clone already signed in (merge its write-ahead log so the real row is seen), else Chromium defaults
+  local tfsk='' pathv='/' sec=1 http=1 hasx=1 pers=1 prio=1 ss=-1 sch=2 port=443 isp=0 Lp Ldb row exp2 tmpl='' me2; me2=$(id -u); local TP="$HOME/.cktpl.db"
   for Lp in "${APPS[@]}"; do [ "$Lp" = "$pkg" ] && continue
     Ldb="/data/data/$Lp/app_webview/Default/Cookies"; root "[ -e '$Ldb' ]" 2>/dev/null || continue
-    root "cp '$Ldb' /data/local/tmp/.tpl 2>/dev/null; chmod 666 /data/local/tmp/.tpl 2>/dev/null" 2>/dev/null
-    row=$("$SQ" /data/local/tmp/.tpl "select top_frame_site_key||char(31)||path||char(31)||expires_utc||char(31)||is_secure||char(31)||is_httponly||char(31)||has_expires||char(31)||is_persistent||char(31)||priority||char(31)||samesite||char(31)||source_scheme||char(31)||source_port||char(31)||is_same_party from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' limit 1" 2>/dev/null)
-    root "rm -f /data/local/tmp/.tpl" 2>/dev/null
-    [ -n "$row" ] && { IFS=$'\037' read -r tfsk pathv exp2 sec http hasx pers prio ss sch port isp <<<"$row"; [[ "$exp2" =~ ^[0-9]+$ ]] && [ "$exp2" -gt "$nowc" ] && expc=$exp2; break; }
+    rm -f "$TP" "$TP-wal" "$TP-journal" "$TP-shm" 2>/dev/null
+    root "cp '$Ldb' '$TP' 2>/dev/null; cp '$Ldb-wal' '$TP-wal' 2>/dev/null; cp '$Ldb-journal' '$TP-journal' 2>/dev/null; chown $me2:$me2 '$TP' '$TP-wal' '$TP-journal' 2>/dev/null; chmod 600 '$TP' '$TP-wal' '$TP-journal' 2>/dev/null" 2>/dev/null
+    row=$("$SQ" "$TP" "select top_frame_site_key||char(31)||path||char(31)||expires_utc||char(31)||is_secure||char(31)||is_httponly||char(31)||has_expires||char(31)||is_persistent||char(31)||priority||char(31)||samesite||char(31)||source_scheme||char(31)||source_port||char(31)||is_same_party from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' limit 1" 2>/dev/null)
+    rm -f "$TP" "$TP-wal" "$TP-journal" "$TP-shm" 2>/dev/null
+    [ -n "$row" ] && { IFS=$'\037' read -r tfsk pathv exp2 sec http hasx pers prio ss sch port isp <<<"$row"; [[ "$exp2" =~ ^[0-9]+$ ]] && [ "$exp2" -gt "$nowc" ] && expc=$exp2; tmpl="$Lp"; break; }
   done
   root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 2
   local T="/data/data/$pkg/app_webview/Default/Cookies"
@@ -851,7 +854,7 @@ cookie_signin(){
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
   local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
-  echo "signed in ${pkg##*.}"
+  echo "signed in ${pkg##*.} [tmpl=${tmpl:-none} tfsk='${tfsk}' ss=$ss sch=$sch port=$port]"
 }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
