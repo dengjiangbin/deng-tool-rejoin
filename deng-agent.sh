@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-15"
-AGENT_LABEL="v4.16"
+AGENT_VERSION="2026.12.02-16"
+AGENT_LABEL="v4.17"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -826,6 +826,13 @@ cookie_signin(){
   body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
   cookie=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null)
   [ -n "$cookie" ] || { echo 'cookie not found'; return 1; }
+  # resolve who this cookie belongs to, straight from Roblox, BEFORE we touch the clone.
+  # the app decides "logged in?" from appStorage identity (Username/UserId), not the webview cookie,
+  # so we need the real id/name to write there. a bad/flagged cookie fails here and the clone is left alone.
+  local who uid uname udisp
+  who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
+  [ -n "$uid" ] || { echo "cookie rejected by roblox ($(jq -r '.errors[0].message // "no auth / captcha"' <<<"$who" 2>/dev/null))"; return 1; }
   local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
   [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
   local esc=${cookie//\'/\'\'}   # the cookie has no quotes, but be safe
@@ -852,9 +859,23 @@ cookie_signin(){
   [ "${n:-0}" -ge 1 ] || { rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null; echo 'inject failed'; return 1; }
   root "cp '$W' '$T'; rm -f '$T-wal' '$T-journal'; chown ${own:-0:0} '$T' 2>/dev/null; chmod 600 '$T' 2>/dev/null" 2>/dev/null
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  # the real switch: tell the app who it is. it reads identity from appStorage on cold start; without this it
+  # shows the login screen no matter what cookie is present. we set only the identity keys and keep the clone's
+  # own device id (BrowserTrackerId/AppInstallationId) so Roblox sees the SAME device, not a new one.
+  local asok=0 AS="/data/data/$pkg/files/appData/LocalStorage/appStorage.json"
+  if root "[ -e '$AS' ]" 2>/dev/null; then
+    local asown AW="$HOME/.ckas.json"; asown=$(root "stat -c '%u:%g' '$AS' 2>/dev/null"); rm -f "$AW" "$AW.n" 2>/dev/null
+    root "cat '$AS' 2>/dev/null" > "$AW" 2>/dev/null
+    if jq -e . "$AW" >/dev/null 2>&1; then
+      jq --arg u "$uname" --arg d "${udisp:-$uname}" --arg i "$uid" \
+        '.Username=$u | .DisplayName=$d | .UserId=$i | del(.CredentialValue)' "$AW" > "$AW.n" 2>/dev/null \
+        && root "cp '$AW.n' '$AS'; chown ${asown:-0:0} '$AS' 2>/dev/null; chmod 600 '$AS' 2>/dev/null" 2>/dev/null && asok=1
+    fi
+    rm -f "$AW" "$AW.n" 2>/dev/null
+  fi
   local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
-  echo "signed in ${pkg##*.} [tmpl=${tmpl:-none} tfsk='${tfsk}' ss=$ss sch=$sch port=$port]"
+  echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) tmpl=${tmpl:-none}]"
 }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
