@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-34"
-AGENT_LABEL="v4.35"
+AGENT_VERSION="2026.12.02-35"
+AGENT_LABEL="v4.36"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -709,7 +709,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
-    quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")"; return $?;;
+    quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")" "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
@@ -968,7 +968,7 @@ quick_auto(){
 # to enter+validate that code, Roblox's own official cross-device flow. The clone then logs ITSELF in with a real
 # session — correct device pairing, no forging. This is how a bare cookie (no password) can log an empty clone in.
 quick_approve(){
-  local cid="$1" code="$2" cookie body
+  local cid="$1" code="$2" pkg="${3:-}" cookie body
   ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }   # keep the full story in the diagnostic
   [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
   code=$(printf '%s' "$code" | tr -cd 'A-Za-z0-9'); [ ${#code} -ge 4 ] || { echo 'bad code'; return 1; }
@@ -999,6 +999,16 @@ quick_approve(){
   ql "validateCode http$c2: $(printf '%s' "$r2" | tr -d '\n' | cut -c1-200)"
   local out="quick-approve $code: enter=http$c1 | validateCode=http$c2 -> $([ "$c2" = 200 ] && echo 'confirmed, clone logging in' || jq -r '.errors[0].message // "failed"' <<<"$r2" 2>/dev/null)"
   ql "RESULT: $out"; echo "$out"
+  # confirmed -> the clone logs ITSELF in natively. Give it time to finish, then take it into the game (its target).
+  if [ "$c2" = 200 ] && [ -n "$pkg" ] && allowed "$pkg"; then
+    ( sleep 30
+      local url; url=$(want_url "$pkg")
+      off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
+      if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
+      ql "joined ${pkg##*.} into the game ($([ -n "$url" ] && echo "$url" || echo 'no target'))"
+    ) >/dev/null 2>&1 &
+    ql "will take ${pkg##*.} into the game in ~30s"
+  fi
 }
 # Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
 # (appStorage identity + the signed PlayerHydration proof + the webview cookie jar) into an empty clone, so it
