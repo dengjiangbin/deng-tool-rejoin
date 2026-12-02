@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-36"
-AGENT_LABEL="v4.37"
+AGENT_VERSION="2026.12.02-37"
+AGENT_LABEL="v4.38"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -899,64 +899,38 @@ quick_auto(){
   # ql() keeps the LAST run's story in a file the diagnostic always prints (stderr logs can be cut off mid-run)
   ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }
   : > "$BASE/.quicklast"; ql "start ${pkg##*.} <- bank $uname ($uid)"
-  # 2) cold-start the clone to its login screen, on top. Mark it busy so code616's monitor doesn't rejoin it
-  #    mid-navigation (that tug-of-war is what leaves a clone bouncing on the login screen).
-  busy_mark "$pkg"
-  root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
-  local launches=0 alive=0
-  while [ $launches -lt 2 ]; do
-    launches=$((launches+1))
-    root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
-    sleep 4
-    if root "pidof '$pkg'" >/dev/null 2>&1; then alive=1; break; fi
-    ql "launch $launches: clone not running after 4s (crashed on start?)"
-  done
-  if [ "$alive" = 0 ]; then
-    ql "RESULT: clone won't stay open (native crash on launch). Try a different empty clone, or free memory."
-    echo "quick-auto ${pkg##*.}: the clone keeps crashing on launch (segfault) — it never shows a login screen. Try another empty clone."
-    return 1
-  fi
-  # 3) reach the one-time code, whichever screen the clone opens on. An empty clone may land on the account
-  #    switcher ("All accounts"), a welcome screen ("Log In" / "Sign Up"), or the login form directly. Each loop
-  #    re-reads the screen and takes ONE step toward the code, in priority order, so any entry point converges.
-  local code='' dump='' i b nav=0 quick=0 adv=0 scrolled=0 crashed=0 probed=0 QCODE_RAW='' logprobed=0
-  for i in $(seq 1 16); do
-    sleep 3
-    root "pidof '$pkg'" >/dev/null 2>&1 || { crashed=1; ql "clone died mid-navigation (crash)"; break; }
-    # FIRST try the clone's own logs (works even though the screen is unreadable)
-    code=$(clone_qcode "$pkg"); [ -n "$code" ] && { ql "iter $i: got code $code from logs"; break; }
-    if [ "$logprobed" = 0 ] && [ -n "$QCODE_RAW" ]; then logprobed=1; ql "log candidates: $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-300)"; fi
-    dump=$(ui_dump); [ -n "$dump" ] || { ql "iter $i: empty screen read"; continue; }
-    # one-time probe of what uiautomator actually sees — tells us if Roblox paints its own surface (no readable widgets)
-    if [ "$probed" = 0 ]; then probed=1
-      ql "probe: nodes=$(grep -o '<node' <<<"$dump" | wc -l | tr -d ' ') text=$(grep -o 'text="[^"]' <<<"$dump" | wc -l | tr -d ' ') clickable=$(grep -o 'clickable="true"' <<<"$dump" | wc -l | tr -d ' ') surface=$(grep -oiE 'surfaceview|glsurface|webview' <<<"$dump" | wc -l | tr -d ' ')"
-      ql "head: $(printf '%s' "$dump" | tr -d '\n' | cut -c1-460)"
-    fi
-    code=$(ui_code "$dump"); [ -n "$code" ] && break
-    # a) the quick / another-device option (login form or welcome) -> this is what reveals the code
-    b=$(ui_bounds "$dump" 'another device|another logged|with another|quick sign|quick log|log ?in with a|with a code|use a code')
-    if [ -n "$b" ]; then ui_tap "$b"; quick=$((quick+1)); ql "iter $i: tapped quick-login"; sleep 2; continue; fi
-    # b) account switcher -> leave it for a fresh login (never tap Create / Sign Up)
-    if [ "$nav" = 0 ]; then
-      b=$(ui_bounds "$dump" 'sign in to another|another account|add account|use another|switch account')
-      if [ -n "$b" ]; then ui_tap "$b"; nav=1; ql "iter $i: left account switcher"; sleep 2; continue; fi
-    fi
-    # c) welcome screen -> tap a plain Log In / Sign In to reach the form (capped, so we don't keep hitting a
-    #    form's submit button; tapping an empty form's Log In is harmless, it just can't proceed)
-    if [ "$adv" -lt 2 ]; then
-      b=$(ui_bounds "$dump" 'log ?in|sign in')
-      if [ -n "$b" ]; then ui_tap "$b"; adv=$((adv+1)); ql "iter $i: tapped Log In to reach the form"; sleep 2; continue; fi
-    fi
-    # d) the option may be below the fold -> scroll down and look again
-    if [ "$scrolled" -lt 2 ]; then root "input swipe 540 1500 540 500 200" >/dev/null 2>&1; scrolled=$((scrolled+1)); ql "iter $i: scrolled, no button yet"; sleep 1; continue; fi
-    ql "iter $i: nothing to tap. buttons: $(ui_clicks "$dump")"
-  done
+  # 2) The clone is ALREADY on the Quick Sign-in code screen (you navigated it there). Read the code WITHOUT
+  #    uiautomator (Roblox is a GL surface it can't read): screencap captures the rendered pixels, then decode the
+  #    Option-1 QR (most reliable), else OCR the Option-2 code text, else scrape the clone's logs. No restart.
+  local code='' me shot="$BASE/qr.png" Z T; me=$(id -u)
+  root "pidof '$pkg'" >/dev/null 2>&1 || { ql "RESULT: clone not running"; echo "open ${pkg##*.} to the Quick Sign-in code screen first, then run this"; return 1; }
+  rm -f "$shot" 2>/dev/null
+  root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
+  [ -s "$shot" ] || { ql "RESULT: screencap failed"; echo "couldn't capture the screen"; return 1; }
+  ql "captured screen ($(stat -c %s "$shot" 2>/dev/null)b)"
+  # a) QR decode (zbar) — the QR encodes the login, far more reliable than OCR
+  Z=$(command -v zbarimg 2>/dev/null); [ -n "$Z" ] || { pkg install -y zbar >/dev/null 2>&1; Z=$(command -v zbarimg 2>/dev/null); }
+  if [ -n "$Z" ]; then
+    local qr; qr=$("$Z" --quiet --raw "$shot" 2>/dev/null | tr -d '\r')
+    ql "qr: $(printf '%s' "$qr" | tr '\n' ' ' | cut -c1-180)"
+    code=$(printf '%s' "$qr" | grep -oiE '[?&]code=[A-Za-z0-9]{4,10}' | grep -oE '[A-Za-z0-9]{4,10}$' | tail -1)
+    [ -n "$code" ] || code=$(printf '%s' "$qr" | grep -oE '[A-Z0-9]{5,8}' | tail -1)
+  else ql "qr: zbarimg unavailable"; fi
+  # b) OCR fallback (tesseract) — reads the Option-2 code as text
   if [ -z "$code" ]; then
-    local saw; saw=$(ui_clicks "$dump")
-    [ -n "$QCODE_RAW" ] && ql "log tail (no code parsed): $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-320)"
-    [ "$crashed" = 1 ] && { ql "RESULT: clone crashed mid-flow"; echo "quick-auto ${pkg##*.}: clone crashed during navigation — try another empty clone."; return 1; }
-    ql "RESULT: no code (nav=$nav quick=$quick adv=$adv scroll=$scrolled dump=$([ -n "$dump" ] && echo ok || echo empty)). buttons: ${saw:-none}"
-    echo "no code read (nav=$nav quick=$quick adv=$adv). buttons on screen: ${saw:-none}"
+    T=$(command -v tesseract 2>/dev/null); [ -n "$T" ] || { pkg install -y tesseract >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); }
+    if [ -n "$T" ]; then
+      local ocr; ocr=$("$T" "$shot" stdout 2>/dev/null | tr -d '\r')
+      ql "ocr tokens: $(printf '%s' "$ocr" | grep -oE '[A-Z0-9]{5,8}' | tr '\n' ' ' | cut -c1-120)"
+      code=$(printf '%s' "$ocr" | grep -oE '\b[A-Z0-9]{6}\b' | head -1)
+    else ql "ocr: tesseract unavailable"; fi
+  fi
+  # c) logs fallback
+  if [ -z "$code" ]; then local QCODE_RAW=''; code=$(clone_qcode "$pkg"); [ -n "$QCODE_RAW" ] && ql "logs: $(printf '%s' "$QCODE_RAW" | tr '\n' '|' | cut -c1-200)"; fi
+  rm -f "$shot" 2>/dev/null
+  if [ -z "$code" ]; then
+    ql "RESULT: no code found (QR+OCR+logs all empty) — is the Quick Sign-in code screen showing?"
+    echo "couldn't read the code — make sure ${pkg##*.} is showing the Quick Sign-in code screen (the one with the QR + Option 2 code)"
     return 1
   fi
   ql "read code $code, approving with bank $uname"
