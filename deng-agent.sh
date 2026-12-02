@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-3"
-AGENT_LABEL="v4.4"
+AGENT_VERSION="2026.12.02-4"
+AGENT_LABEL="v4.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -764,6 +764,31 @@ inv_pkg_of(){ # path -> pkg
   for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
   return 1; }
 inv_post(){ curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
+# The cloud phone checks the user's saved Roblox cookies from its own connection — the same region the account
+# lives in — so the website can show the account and drop the "not checked yet" tag. It is read-only toward Roblox
+# (one GET per cookie) and the full cookie value is never written to any log. A refreshed cookie Roblox returns is sent back.
+cookie_check(){
+  api GET /api/device/cookies; [ "$HTTP" = 200 ] || return 0
+  local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || return 0
+  local results='[]' c id ck code body uid name disp av newc hf="$BASE/.ckh"
+  while IFS= read -r c; do [ -n "$c" ] || continue
+    id=$(jq -r '.id' <<<"$c"); ck=$(jq -r '.cookie' <<<"$c"); [ -n "$ck" ] && [ "$id" != null ] || continue
+    rm -f "$hf"
+    body=$(curl -sS -m 20 -D "$hf" -H "Cookie: .ROBLOSECURITY=$ck" -H 'Accept: application/json' -w $'\n%{http_code}' 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null) || body=$'\n000'
+    code=${body##*$'\n'}; body=${body%$'\n'*}
+    if [ "$code" = 200 ]; then
+      uid=$(jq -r '.id // empty' <<<"$body" 2>/dev/null); name=$(jq -r '.name // empty' <<<"$body" 2>/dev/null); disp=$(jq -r '.displayName // empty' <<<"$body" 2>/dev/null)
+      [[ "$uid" =~ ^[0-9]+$ ]] || { rm -f "$hf"; continue; }
+      av=$(curl -sS -m 15 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)
+      newc=$(sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' "$hf" 2>/dev/null | tail -1)
+      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc}]' <<<"$results")
+    elif [ "$code" = 401 ] || [ "$code" = 403 ]; then
+      results=$(jq -c --argjson id "$id" '. + [{id:$id,ok:false}]' <<<"$results")
+    fi
+    rm -f "$hf"
+  done < <(jq -c '.cookies[]' <<<"$RESP" 2>/dev/null)
+  [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
+}
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
   exec_map
@@ -1101,6 +1126,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
+    if [ $((tick % 20)) = 7 ]; then cookie_check; fi   # check saved cookies from the phone (right region)
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
