@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-28"
-AGENT_LABEL="v4.29"
+AGENT_VERSION="2026.12.02-29"
+AGENT_LABEL="v4.30"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -952,19 +952,26 @@ quick_approve(){
   # 2) CONFIRM -> moves the linked code to "Validated" so the clone logs itself in. The approver's confirm endpoint
   #    is undocumented and plain /validate 404s, so try the plausible paths (cookie+csrf, body {code}) and log each;
   #    stop at the first that reports status Validated. Re-calling enterCode is included (some flows confirm on 2nd call).
-  local cc='' cand m u b res c2 bodyv cstatus
+  # "Grant Full Account Access" is the confirm button; the endpoint is undocumented. The preview body is
+  # {deviceInfo,location,...} with NO status, so the real confirm returns something DIFFERENT. Probe flag-on-enterCode
+  # variants (common Roblox pattern) and a few path names; log every full response; stop if any reports Validated.
+  local cc='' cand lbl m u b res c2 bodyv cstatus
   for cand in \
-    "POST|$base/validate|{\"code\":\"$code\"}" \
-    "POST|$base/confirm|{\"code\":\"$code\"}" \
-    "POST|$base/approve|{\"code\":\"$code\"}" \
-    "POST|$base/enterCode|{\"code\":\"$code\"}" ; do
-    IFS='|' read -r m u b <<<"$cand"
+    "enterCode+isValidated|POST|$base/enterCode|{\"code\":\"$code\",\"isValidated\":true}" \
+    "enterCode+validated|POST|$base/enterCode|{\"code\":\"$code\",\"validated\":true}" \
+    "enterCode+grantFull|POST|$base/enterCode|{\"code\":\"$code\",\"grantFullAccess\":true}" \
+    "validate+isValidated|POST|$base/validate|{\"code\":\"$code\",\"isValidated\":true}" \
+    "verify|POST|$base/verify|{\"code\":\"$code\"}" \
+    "grant|POST|$base/grant|{\"code\":\"$code\"}" \
+    "validateCode|POST|$base/validateCode|{\"code\":\"$code\"}" \
+    "enterCode-PATCH|PATCH|$base/enterCode|{\"code\":\"$code\",\"isValidated\":true}" ; do
+    IFS='|' read -r lbl m u b <<<"$cand"
     res=$(curl -sS -m 20 -w $'\n%{http_code}' -X "$m" -H "Cookie: .ROBLOSECURITY=$cookie" -H "x-csrf-token: $csrf" \
       -H 'Content-Type: application/json' -d "$b" "$u" 2>/dev/null)
-    c2=$(tail -n1 <<<"$res"); res=$(sed '$d' <<<"$res"); bodyv=$(printf '%s' "$res" | tr -d '\n' | cut -c1-120)
+    c2=$(tail -n1 <<<"$res"); res=$(sed '$d' <<<"$res"); bodyv=$(printf '%s' "$res" | tr -d '\n' | cut -c1-140)
     cstatus=$(jq -r '.status // empty' <<<"$res" 2>/dev/null)
-    ql "confirm ${u##*/}($m) http$c2: ${cstatus:+status=$cstatus }$bodyv"
-    [ "$cstatus" = "Validated" ] && { cc="${u##*/}=Validated"; break; }
+    ql "confirm $lbl http$c2: ${cstatus:+status=$cstatus }$bodyv"
+    [ "$cstatus" = "Validated" ] && { cc="$lbl=Validated"; break; }
   done
   local out="quick-approve $code: enter=http$c1 $(jq -r '.status // .accountName // empty' <<<"$r1" 2>/dev/null) | confirm=${cc:-none (see QUICK SIGN-IN log)}"
   ql "RESULT: $out"; echo "$out"
