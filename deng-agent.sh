@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-7"
-AGENT_LABEL="v4.8"
+AGENT_VERSION="2026.12.02-8"
+AGENT_LABEL="v4.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -944,6 +944,25 @@ diag_report(){ local L="${C616_CFG%/*}" p f
       echo '  files that mention the sign-in cookie (name only):'
       timeout 20 grep -rl --exclude-dir=cache --exclude-dir=code_cache --exclude-dir=ota_rbxm_decompressed_cache --exclude-dir=rbx-storage -e ROBLOSECURITY \$b 2>/dev/null | head -12 | sed 's#^#    #'
       ls -la \$b/files/appData/LocalStorage 2>/dev/null | head -12 | sed 's#^#  ls: #'" 2>/dev/null
+  done
+  echo; echo "===== COOKIE DB FORMAT (read-only; schema + masked sizes, never the value) ====="
+  # the exact shape of each clone's sign-in store, so the Cookie bank can write a sign-in correctly later
+  for p in "${APPS[@]}"; do
+    root 'b=/data/data/'"$p"'
+      sq=$(command -v sqlite3 2>/dev/null); [ -n "$sq" ] || sq=$(ls /system/bin/sqlite3 2>/dev/null | head -1)
+      for f in $b/app_webview/Default/Cookies $b/app_webview/Cookies $b/app_chrome/Default/Cookies; do
+        [ -e "$f" ] || continue
+        echo "--- '"$p"' : $f ($(stat -c %s "$f" 2>/dev/null) bytes) ---"
+        if [ -n "$sq" ]; then
+          cp "$f" /data/local/tmp/.ckp 2>/dev/null; cp "$f-wal" /data/local/tmp/.ckp-wal 2>/dev/null; cp "$f-journal" /data/local/tmp/.ckp-journal 2>/dev/null
+          echo "  schema:"; "$sq" /data/local/tmp/.ckp ".schema cookies" 2>&1 | sed "s/^/    /"
+          echo "  roblox rows [host|name|val_len|enc_len|enc_prefix]:"
+          "$sq" /data/local/tmp/.ckp "select host_key||char(124)||name||char(124)||length(value)||char(124)||length(encrypted_value)||char(124)||quote(substr(encrypted_value,1,4)) from cookies;" 2>&1 | grep -i roblox | head -20 | sed "s/^/    /"
+          rm -f /data/local/tmp/.ckp /data/local/tmp/.ckp-wal /data/local/tmp/.ckp-journal
+        else
+          echo "  sqlite3 MISSING on this phone; roblox host strings:"; strings "$f" 2>/dev/null | grep -i roblox | sort -u | head -10 | sed "s/^/    /"
+        fi
+      done' 2>/dev/null
   done
   echo; echo "===== PROCESSES ====="
   { ps -A -o pid,ppid,user,rss,etime,args 2>/dev/null || ps -ef 2>/dev/null || ps 2>/dev/null; } | grep -E 'PID|bash|deng|code616|curl' | grep -v ' grep ' | head -n 40
