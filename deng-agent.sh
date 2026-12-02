@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.02-17"
-AGENT_LABEL="v4.18"
+AGENT_VERSION="2026.12.02-18"
+AGENT_LABEL="v4.19"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -674,6 +674,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
     cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
+    session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -820,6 +821,35 @@ cookie_check(){
   [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
 }
 # write a Ready cookie into an empty clone's WebView so it signs in (cookie value stays here, never printed)
+# Session cloning — how the LDPlayer farms actually do it: copy a logged-in clone's WHOLE native session
+# (appStorage identity + the signed PlayerHydration proof + the webview cookie jar) into an empty clone, so it
+# boots already logged in as that account. Not a cookie — the real logged-in state. Target becomes the SAME account.
+session_clone(){
+  local src="$1" dst="$2"
+  allowed "$src" || { echo 'unknown source clone'; return 1; }
+  allowed "$dst" || { echo 'unknown target clone'; return 1; }
+  [ "$src" != "$dst" ] || { echo 'source and target are the same clone'; return 1; }
+  local SL="/data/data/$src/files/appData/LocalStorage" DL="/data/data/$dst/files/appData/LocalStorage"
+  root "[ -e '$SL/appStorage.json' ]" 2>/dev/null || { echo "${src##*.} is not logged in (no session to clone)"; return 1; }
+  root "[ -d '/data/data/$dst' ]" 2>/dev/null || { echo "${dst##*.} not installed"; return 1; }
+  # ownership the target files must end up with (its own app uid)
+  local down; down=$(root "stat -c '%u:%g' '/data/data/$dst' 2>/dev/null")
+  [ -n "$down" ] || { echo "cannot read ${dst##*.} owner"; return 1; }
+  root "am force-stop '$dst'" >/dev/null 2>&1; sleep 2
+  # 1) native session: the whole LocalStorage (identity + PlayerHydrationBlob/Signature = the session proof)
+  root "mkdir -p '$DL' 2>/dev/null; rm -f '$DL'/appStorage.json 2>/dev/null; cp -r '$SL/.' '$DL/' 2>/dev/null; chown -R $down '$DL' 2>/dev/null; chmod -R u+rw '$DL' 2>/dev/null"
+  # 2) webview cookie jar: bring the cookies over too (with its WAL), drop the target's stale journal
+  root "mkdir -p '/data/data/$dst/app_webview/Default' 2>/dev/null
+        cp '/data/data/$src/app_webview/Default/Cookies' '/data/data/$dst/app_webview/Default/Cookies' 2>/dev/null
+        cp '/data/data/$src/app_webview/Default/Cookies-wal' '/data/data/$dst/app_webview/Default/Cookies-wal' 2>/dev/null
+        rm -f '/data/data/$dst/app_webview/Default/Cookies-journal' '/data/data/$dst/app_webview/Default/Cookies-shm' 2>/dev/null
+        chown -R $down '/data/data/$dst/app_webview' 2>/dev/null"
+  local n; n=$(root "stat -c %s '$DL/appStorage.json' 2>/dev/null")
+  [ "${n:-0}" -gt 1000 ] || { echo 'clone copy failed'; return 1; }
+  local url; url=$(want_url "$dst"); off_clear "$dst"; rm -f "${C616_CFG%/*}/rjlog/$dst" 2>/dev/null
+  if [ -n "$url" ]; then rejoin_one "$dst" "$url"; else open_one "$dst"; fi
+  echo "cloned ${src##*.} session -> ${dst##*.} ($n bytes); watch if it boots logged in and joins"
+}
 # Option B capture: read a clone's LIVE on-device cookie (born from a real login on this phone) and bank it.
 # That cookie rotates back into any clone on this same phone with no password, because the device matches.
 cookie_capture(){
