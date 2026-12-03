@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.03-5"
-AGENT_LABEL="v0.0.3"
+AGENT_VERSION="2026.12.03-6"
+AGENT_LABEL="v0.0.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -483,13 +483,31 @@ ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies
   v=$("$SQ" "$W" "select value from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' limit 1" 2>/dev/null)
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
   [ -n "$v" ] && printf '%s' "$v"; }
+# Join link of a private server the clone's account owns (the id from create or from my-private-servers).
+# Roblox's create and list answers carry no link: PATCH /v1/vip-servers/{id} returns it (switching the server on if it
+# was off); a server that has no join code yet gets one with newJoinCode. Prints the clone deep link, or nothing.
+ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link code dl body
+  for body in '{"active":true}' '{"active":true,"newJoinCode":true}'; do
+    r=''; link=''; code=''; dl=''
+    r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "$body" "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
+    link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null); code=$(jq -r '.joinCode // empty' <<<"$r" 2>/dev/null)
+    if [ -n "$link" ]; then
+      [[ "$link" =~ privateServerLinkCode= && ! "$link" =~ /games/[0-9] ]] && link="https://www.roblox.com/games/$place?${link#*\?}"
+      dl=$(to_deeplink "$link" 2>/dev/null)
+    fi
+    [ -z "$dl" ] && [[ "$code" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && dl="roblox://placeId=$place&linkCode=$code"
+    if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s' "$dl"; return 0; fi
+    pslog "link for server $id ($body): $(printf '%s' "$r" | tr -d '\n' | cut -c1-160)"
+  done
+  return 1; }
 auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
-  mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg" c
+  mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg.$place" c   # one link per clone AND map
   if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { printf '%s' "$c"; return 0; }; fi
-  # this map was already found to give no free private server (and none to reuse): go public, ask again in 6 hours
-  local nf="$PS_CACHE/$pkg.nofree.$place"
-  if [ -f "$nf" ] && [ $(( $(date +%s) - $(stat -c %Y "$nf" 2>/dev/null || echo 0) )) -lt 21600 ]; then return 0; fi
+  # this map was already found to give no free private server (and the account owns none): public, never asked again
+  # (switching Auto private server off and on clears it, e.g. after the account got a server)
+  local nf="$PS_CACHE/$pkg.nofree2.$place"
+  [ -f "$nf" ] && return 0
   local ck; ck=$(ps_clone_cookie "$pkg") || { pslog "${pkg##*.}: no clone cookie (sign it in first)"; return 0; }
   [ -n "$ck" ] || { pslog "${pkg##*.}: not signed in"; return 0; }
   local uni; uni=$(curl -sS -m 15 "https://apis.roblox.com/universes/v1/places/$place/universe" 2>/dev/null | jq -r '.universeId // empty' 2>/dev/null)
@@ -497,22 +515,20 @@ auto_ps(){ local pkg="$1" place="$2"
   local ep="https://games.roblox.com/v1/games/vip-servers/$uni" csrf
   csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' -d '{}' "$ep" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
   [ -n "$csrf" ] || { pslog "${pkg##*.}: no csrf (cookie dead?)"; return 0; }
-  local resp='' link='' dl=''; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
-  link=$(jq -r '.link // .joinScript.joinUrl // empty' <<<"$resp" 2>/dev/null)
-  [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
-  if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server on universe $uni"; printf '%s' "$dl"; return 0; fi
-  pslog "${pkg##*.}: create failed (${pkg##*.}): $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)"
-  # create failed (e.g. error 30 = already at the free private-server cap). REUSE one the account already owns.
-  local pr purl pcode
-  pr=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" "https://games.roblox.com/v1/private-servers/my-private-servers?universeId=$uni&itemsPerPage=10" 2>/dev/null)
-  pslog "${pkg##*.}: my-private-servers: $(printf '%s' "$pr" | tr -d '\n' | cut -c1-220)"
-  purl=$(jq -r 'try ([.data[]? | select(((.game.universeId // .universeId // 0)|tostring)==("'"$uni"'"))] | .[0] | (.link // .joinScript.joinUrl // empty)) catch ""' <<<"$pr" 2>/dev/null)
-  pcode=$(jq -r 'try (.data[0] | (.accessCode // .privateServerLinkCode // empty)) catch ""' <<<"$pr" 2>/dev/null)
-  [ -n "$purl" ] && dl=$(to_deeplink "$purl" 2>/dev/null)
-  { [ -z "$dl" ] && [ -n "$pcode" ]; } && dl=$(to_deeplink "https://www.roblox.com/games/$place?privateServerLinkCode=$pcode" 2>/dev/null)
-  if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: reused an existing private server"; printf '%s' "$dl"; return 0; fi
-  : > "$nf"; pslog "${pkg##*.}: no free private server on this map and none to reuse -> random public server (retry in 6h)"; return 0; }
+  local pr id dl
+  # 1) the account already owns a private server on this map (ours first, then any): reuse it, no new server needed
+  pr=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" "https://games.roblox.com/v1/private-servers/my-private-servers?universeId=$uni&itemsPerPage=25" 2>/dev/null)
+  id=$(jq -r --arg u "$uni" --arg n "deng-${pkg##*.}" 'try ([.data[]? | select((.universeId|tostring)==$u)] | (map(select(.name==$n)) + map(select(.active==true)) + .) | .[0].privateServerId // empty) catch ""' <<<"$pr" 2>/dev/null)
+  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf" "$place"); then
+    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: using its own private server $id"; printf '%s' "$dl"; return 0; fi
+  # 2) none yet: create one (free where the map allows it), then ask for its join link
+  local resp; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
+  id=$(jq -r '.vipServerId // empty' <<<"$resp" 2>/dev/null)
+  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf" "$place"); then
+    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server $id on universe $uni"; printf '%s' "$dl"; return 0; fi
+  : > "$nf"; pslog "${pkg##*.}: no private server (create: $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)) -> random public server"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
+  [ "$(cfg_num AUTOPS 0)" = 1 ] || rm -f "$PS_CACHE"/*.nofree2.* 2>/dev/null   # off: forget 'no free server', next time on asks again
   if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is NOT already a private server
     local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
     [ -n "$place" ] || place=$(cfg_get PLACE_ID)
