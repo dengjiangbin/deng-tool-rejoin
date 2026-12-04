@@ -47,18 +47,36 @@ step(){
 export DEBIAN_FRONTEND=noninteractive
 CONF='-o Dpkg::Options::=--force-confold'
 
-update_repos(){ yes | pkg update -y $CONF >/dev/null 2>&1; apt-get update -y >/dev/null 2>&1; return 0; }
-install_pkgs(){ # fresh phones need repos updated first; retry each tool that is still missing
-  pkg install -y $CONF curl jq coreutils openssl-tool gzip >/dev/null 2>&1
-  local p ok=1
-  for p in curl:curl jq:jq stat:coreutils openssl:openssl-tool gzip:gzip; do
-    command -v "${p%%:*}" >/dev/null 2>&1 && continue
-    pkg install -y $CONF "${p##*:}" >/dev/null 2>&1
-    command -v "${p%%:*}" >/dev/null 2>&1 || ok=0
-  done
-  curl_ok || ok=0
-  [ "$ok" = 1 ]
+LOG="$DENG/install.log"; : > "$LOG"
+need_ok(){ local p; for p in curl jq stat openssl gzip; do command -v "$p" >/dev/null 2>&1 || return 1; done; curl --version >/dev/null 2>&1; }
+apt_do(){ echo "\$ $*" >> "$LOG"; "$@" >> "$LOG" 2>&1 </dev/null; }
+# a finished apt list download means the mirror works
+apt_upd(){ local n; n=$(wc -l < "$LOG"); apt_do apt-get update -y -o Acquire::Retries=3 -o Acquire::http::Timeout=20
+  ! tail -n +$((n+1)) "$LOG" | grep -qE '^(E:|Err:)'; }   # judged by THIS run's output only
+# known-good Termux main mirrors (Asia first); one is used only when the current one fails
+MIRRORS="https://packages-cf.termux.dev/apt/termux-main https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main https://mirror.nyist.edu.cn/termux/apt/termux-main https://grimler.se/termux/termux-main https://mirror.mwt.me/termux/main https://packages.termux.dev/apt/termux-main"
+fix_apt(){   # everything that leaves apt broken on a cloud phone, safe to run any time
+  pgrep -x apt >/dev/null 2>&1 || pgrep -x apt-get >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1 || \
+    rm -f "$PREFIX/var/lib/dpkg/lock" "$PREFIX/var/lib/dpkg/lock-frontend" "$PREFIX/var/lib/apt/lists/lock" "$PREFIX/var/cache/apt/archives/lock"
+  apt_do dpkg --configure -a $CONF
+  apt_do apt-get -f install -y $CONF
 }
+use_mirror(){ mkdir -p "$PREFIX/etc/apt"; printf 'deb %s stable main\n' "$1" > "$PREFIX/etc/apt/sources.list"
+  echo "# mirror -> $1" >> "$LOG"; }
+update_repos(){ fix_apt; apt_upd && return 0
+  local m; cp -f "$PREFIX/etc/apt/sources.list" "$DENG/sources.list.bak" 2>/dev/null
+  for m in $MIRRORS; do curl -fsI -m 12 "$m/dists/stable/Release" >/dev/null 2>&1 || { echo "# unreachable $m" >> "$LOG"; continue; }
+    use_mirror "$m"; apt_upd && return 0; done
+  [ -f "$DENG/sources.list.bak" ] && cp -f "$DENG/sources.list.bak" "$PREFIX/etc/apt/sources.list"   # none worked: leave it as it was
+  return 0; }   # carry on: the tools may already be there
+install_pkgs(){ need_ok && return 0
+  apt_do apt-get install -y $CONF curl jq coreutils openssl-tool gzip; need_ok && return 0
+  fix_apt; apt_do apt-get install -y $CONF curl jq coreutils openssl-tool gzip; need_ok && return 0
+  # old phones: bring every installed package up first (libraries out of step break curl and jq)
+  apt_do apt-get upgrade -y $CONF; apt_do apt-get install -y $CONF curl jq coreutils openssl-tool gzip; need_ok && return 0
+  local p; for p in curl:curl jq:jq stat:coreutils openssl:openssl-tool gzip:gzip; do
+    command -v "${p%%:*}" >/dev/null 2>&1 || apt_do apt-get install -y --reinstall $CONF "${p##*:}"; done
+  curl_ok; need_ok; }
 # Old Termux: installing curl can update curl but leave its libraries (libssh2, openssl…) old,
 # so curl stops running ("cannot locate symbol"). Bring those libraries up too, then the rest if needed.
 curl_ok(){ curl --version >/dev/null 2>&1 && return 0
@@ -83,8 +101,14 @@ get_tools(){ fetch deng-launch.sh "$DENG/deng-launch.sh" && fetch code616.sh "$H
 banner
 step 'Memperbarui repositori' update_repos
 if ! step 'Memasang paket' install_pkgs; then
-  printf '\n  %sBeberapa paket gagal dipasang.%s Jalankan ini lalu ulangi:\n' "$R" "$Z"
-  printf '    %spkg update && pkg upgrade -y && pkg install curl jq coreutils openssl-tool gzip%s\n\n' "$B" "$Z"
+  miss=''; for p in curl jq stat openssl gzip; do command -v "$p" >/dev/null 2>&1 || miss="$miss $p"; done
+  printf '\n  %sBeberapa paket gagal dipasang:%s%s\n' "$R" "$Z" "${miss:- curl rusak}"
+  grep -E '^(E:|Err:|dpkg: error)' "$LOG" | tail -n 3 | sed 's/^/    /'
+  printf '\n  Perbaikan pasti (jalankan satu per satu, lalu ulangi perintah pasang):\n'
+  printf '    %stermux-change-repo%s   (pilih Main repository, lalu mirror mana saja)\n' "$B" "$Z"
+  printf '    %syes | pkg upgrade%s\n' "$B" "$Z"
+  printf '    %spkg install -y curl jq coreutils openssl-tool gzip%s\n' "$B" "$Z"
+  printf '  Masih gagal? Pasang ulang Termux dari F-Droid/GitHub (bukan Play Store). Log: %s\n\n' "$LOG"
   exit 1
 fi
 if ! step 'Mengunduh DENG tools' get_tools; then
