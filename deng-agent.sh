@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.03-6"
+AGENT_VERSION="2026.12.05-1"
 AGENT_LABEL="v0.0.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -643,12 +643,12 @@ local_script_file(){ # name outfile
 # that were running again.
 key_files(){ # pkg -> plain/JSON key files Delta already uses for this clone (besides our cache file)
   # -iname so we catch whatever case this Delta build uses (license/License, in cache/ or Cache/)
-  root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -iname license -o -iname .license -o -iname 'license.*' -o -iname key \) 2>/dev/null | head -12" 2>/dev/null; }
+  root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -iname license -o -iname .license -o -iname 'license.*' -o -iname key \) ! -name '*.deng.*.tmp' 2>/dev/null | head -12" 2>/dev/null; }
 ktrace(){ printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$BASE/.keytrace" 2>/dev/null; }   # key push trace (never the key itself)
 put_key_file(){ # path keyfile key [create]
   local f="$1" kt="$2" key="$3" create="${4:-}" old new t="$1.deng.$$.tmp" check
   if root "test -f '$f' && test ! -L '$f'" >/dev/null 2>&1; then
-    old=$(root "head -c 4096 '$f'" 2>/dev/null)
+    old=$(root "head -c 4096 '$f' | tr -d '\\000'" 2>/dev/null)   # binary files (Delta's .license) hold NUL bytes
     if [[ "$old" =~ ^[A-Za-z0-9._=-]*$ ]]; then new="$key"                    # plain key file: replace whole content
     elif [[ "$old" =~ ([\"\']?(license|key)[\"\']?[[:space:]]*[:=>][[:space:]]*[\"\']?)([A-Za-z0-9._=-]{8,}) ]]; then
       new=${old/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}$key"}                # JSON/XML: swap only the key value
@@ -687,9 +687,12 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
     # Delta Shared: one key file in /sdcard/Delta for all of them (written once; never create a per-clone folder for
     # them, that would make the clone look like a per-clone Delta)
     if [ "${EXE[$p]:-}" = sdelta ]; then
+      [ $sdk = 0 ] && root "rm -f '${SDK%/*}/'license.deng.*.tmp" >/dev/null 2>&1
       [ $sdk = 0 ] && { put_key_file "$SDK" "$kt" "$key" create && sdk=1 || sdk=2; }
       if [ $sdk = 1 ]; then ok=$((ok+1)); printf '%s' "$key" > "$BASE/.keyput/$p"; else bad=$((bad+1)); rm -f "$BASE/.keyput/$p"; fi; continue
     fi
+    # leftovers of a push that was cut off (agent restarted mid-write) hold a key copy: remove them first
+    root "rm -f '$EXT_ROOT/$p/files/gloop/external/Internals/cache/'license.deng.*.tmp '$EXT_ROOT/$p/files/gloop/external/Internals/Cache/'license.deng.*.tmp" >/dev/null 2>&1
     okc=0   # Delta in its own folder: its own key file(s). Write BOTH case variants of the cache dir —
     # Android paths are case-sensitive and different Delta builds read cache/ vs Cache/, so cover both.
     local kc; for kc in cache Cache; do
