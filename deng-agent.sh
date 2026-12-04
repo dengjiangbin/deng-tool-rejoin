@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.05-1"
-AGENT_LABEL="v0.0.4"
+AGENT_VERSION="2026.12.05-2"
+AGENT_LABEL="v0.0.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -725,6 +725,29 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
                # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
+               # the monitor already looks after clones started one by one (▶ on a clone): open the clones that are not
+               # running yet, one after another like the Termux Start, and leave the running ones alone (a restart closes them first)
+               if [ "$(mon_on)" = true ]; then
+                 local t0; rm -f "$BASE/.start.cut" "$BASE/.start.n"
+                 if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # off marks first, so the monitor does not rejoin them
+                   for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2
+                 fi
+                 t0=$(date +%s); sleep 1
+                 ( DELAY=$(clone_delay); n=0; first=1
+                   for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && continue
+                     [ $first = 1 ] || sleep "$DELAY"; first=0
+                     # stopped with its own ■ while this Start was opening the others: stays closed
+                     [ -f "$OFFD/$p" ] && [ "$(stat -c %Y "$OFFD/$p" 2>/dev/null || echo 0)" -gt "$t0" ] && continue
+                     off_clear "$p"; rm -f "${C616_CFG%/*}/rjlog/$p"; url=$(want_url "$p")
+                     [ -n "$url" ] || { busy_mark "$p"; clear_cache "$p"; }
+                     if [ -n "$url" ]; then rejoin_one "$p" "$url"; else open_one "$p"; fi && { n=$((n+1)); echo "$n" > "$BASE/.start.n"; }
+                   done ) &
+                 echo $! > "$BASE/.start.pid"; wait "$(cat "$BASE/.start.pid")" 2>/dev/null; rm -f "$BASE/.start.pid"
+                 [ -f "$BASE/.start.cut" ] && { rm -f "$BASE/.start.cut"; echo 'stopped by Stop'; return 1; }
+                 n=$(cat "$BASE/.start.n" 2>/dev/null || echo 0); rm -f "$BASE/.start.n"
+                 [ "$n" -gt 0 ] 2>/dev/null && { echo "started $n clone$([ "$n" = 1 ] || echo s)"; return 0; }
+                 echo 'all clones already running'; return 0
+               fi
                if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then
                  local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2
                fi
