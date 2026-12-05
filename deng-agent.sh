@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.05-2"
-AGENT_LABEL="v0.0.5"
+AGENT_VERSION="2026.12.05-3"
+AGENT_LABEL="v0.0.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -667,12 +667,52 @@ put_key_file(){ # path keyfile key [create]
     [ "$check" = "$key" ]
   else return 1; fi
 }
+# One Delta layout per phone. Delta reads either the shared /sdcard/Delta or the clone's own folder, and having both
+# on one phone confuses it. When any clone already has its own Delta cache, the clones are separated: the shared
+# folder is removed for good (a Delta Key menu or an old setup can leave one behind).
+sd_cleanup(){ local p n=0
+  root "[ -d '$SD_DIR' ] && [ ! -L '$SD_DIR' ]" >/dev/null 2>&1 || return 0
+  for p in "${ALLPK[@]}"; do
+    root "[ -d '$EXT_ROOT/$p/files/gloop/external/Internals/Cache' ] || [ -d '$EXT_ROOT/$p/files/gloop/external/Internals/cache' ]" >/dev/null 2>&1 && { n=1; break; }
+  done
+  [ $n = 1 ] || return 0
+  root "rm -rf '$SD_DIR'" >/dev/null 2>&1
+  root "[ -e '$SD_DIR' ]" >/dev/null 2>&1 && return 1
+  SD_ON=0; ktrace "removed shared Delta folder $SD_DIR (clones use their own Delta folders)"
+  say "Removed the shared Delta folder (/sdcard/Delta): the clones on this phone use their own Delta folders."; }
+# Delta sometimes throws a pushed key away (deletes its key files) and then asks for a key at every launch.
+# The last key pushed to each clone is kept in .keyput; when that clone's Delta folder has no key file left,
+# it is written back (never over a key that is there, so a key typed into Delta by hand stays).
+declare -A KHEAL_AT=()
+key_heal(){ local p list='' miss key kc now; now=$(date +%s)
+  for p in "${APPS[@]}"; do [ -s "$BASE/.keyput/$p" ] && list+="$p "; done; [ -n "$list" ] || return 0
+  miss=$(root "for p in $list; do d='$EXT_ROOT'/\$p/files/gloop/external/Internals; [ -d \"\$d\" ] || continue; [ -f \"\$d/Cache/license\" ] || [ -f \"\$d/cache/license\" ] || echo \$p; done" 2>/dev/null)
+  for p in $miss; do allowed "$p" || continue
+    [ $(( now - ${KHEAL_AT[$p]:-0} )) -ge 300 ] || continue; KHEAL_AT[$p]=$now
+    key=$(cat "$BASE/.keyput/$p" 2>/dev/null); [[ "$key" =~ ^[A-Za-z0-9._=-]+$ ]] || continue
+    for kc in Cache cache; do put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/$kc/license" "$BASE/.keyput/$p" "$key" create >/dev/null 2>&1; done
+    say "Delta removed the key of ${p##*.}; DENG put it back."
+  done; }
+# Clones not selected in DENG stay asleep: Roblox's own background jobs kept starting them, and they crashed within
+# seconds (segfault) about every hour. Android's background restriction stops that; selecting a clone again lifts it.
+bg_policy(){ local p want mark; mkdir -p "$BASE/.bgoff" 2>/dev/null
+  for p in "${ALLPK[@]}"; do want=allow
+    [ ${#PICKED[@]} -gt 0 ] && [[ " ${APPS[*]} " != *" $p "* ]] && want=ignore
+    mark=allow; [ -f "$BASE/.bgoff/$p" ] && mark=ignore
+    [ "$mark" = "$want" ] && continue
+    root "cmd appops set '$p' RUN_ANY_IN_BACKGROUND $want; cmd appops set '$p' RUN_IN_BACKGROUND $want" >/dev/null 2>&1
+    if [ "$want" = ignore ]; then : > "$BASE/.bgoff/$p"; say "${p##*.} is not selected: it no longer starts in the background."
+    else rm -f "$BASE/.bgoff/$p"; fi
+  done
+  for mark in "$BASE"/.bgoff/*; do [ -f "$mark" ] || continue; p=${mark##*/}   # uninstalled since: forget it
+    [[ " ${ALLPK[*]} " == *" $p "* ]] || rm -f "$mark"; done; return 0; }
 write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key where its own Delta reads it)
   local key="$1" only="${3:-}" p f kt ok=0 bad=0 okc sdk=0 SDK=/storage/emulated/0/Delta/Internals/Cache/license
   local -a targets=() was=()
   # length checked separately: Android's regex engine caps {m,n} at 255, so {1,512} was ALWAYS invalid there
   # and every website push was rejected here (glibc allows it, which is why it passed off-phone)
   [ ${#key} -ge 1 ] && [ ${#key} -le 512 ] && [[ "$key" =~ ^[A-Za-z0-9._=-]+$ ]] || { echo 'invalid key'; return 1; }
+  sd_cleanup >&2
   exec_map
   # one Delta Shared clone chosen = all of them (they read the same key file, and a running one could write its old key back)
   [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
@@ -805,7 +845,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                   echo 'settings saved';;
     set_key) local only=''; only=$(jq -r '.pkg // empty' <<<"$pl"); [ -n "$only" ] && { allowed "$only" || { echo 'unknown clone'; return 1; }; }
              write_key "$(jq -r '.key' <<<"$pl")" "$(jq -r '.mode' <<<"$pl")" "$only" || ok=0;;   # a failed push must not ack as success
-    set_packages) set_packages "$pl";;
+    set_packages) set_packages "$pl"; local rcp=$?; bg_policy >&2; return $rcp;;
     update_agent) # the website says which versions are current: keep trying until both are in (up to 5 minutes)
                   local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
                   [[ "$wa" =~ ^[0-9.]+-[0-9]+$ ]] || wa=-; [[ "$wt" =~ ^[0-9.]+-[0-9]+$ ]] || wt=-
@@ -1566,6 +1606,9 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   tail -n 1000 "$BASE/agent.log" 2>/dev/null
   echo; echo "===== MONITOR LOG (last 1000 lines) ====="
   tail -n 1000 "$L/monitor.log" 2>/dev/null
+  echo; echo "===== ANDROID: who started the clones (logcat am_proc_start: user,pid,uid,process,started-by,what) ====="
+  root "logcat -d -b events -t 8000 2>/dev/null" 2>/dev/null | grep 'am_proc_start' | grep -iE 'moons|roblox|luarm' | tail -n 40
+  echo "background blocked (not selected): $(ls "$BASE/.bgoff" 2>/dev/null | tr '\n' ' ')"
   echo; echo "===== ANDROID: kills and crashes (logcat, newest last) ====="
   root "logcat -d -b events -t 5000 2>/dev/null" 2>/dev/null | grep -E 'am_kill|am_proc_died|am_crash|am_anr|am_low_memory' | grep -iE 'termux|moons|roblox' | tail -n 80
   root "logcat -d -b main,system -t 8000 2>/dev/null" 2>/dev/null | grep -iE 'lowmemorykiller|lmkd|kill.*(termux|moons)' | tail -n 40
@@ -1741,6 +1784,8 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
+    if [ $((tick % 6)) = 2 ]; then key_heal; fi       # Delta threw a pushed key away: put it back
+    if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
     if [ "$HTTP" = 200 ]; then
