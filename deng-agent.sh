@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.05-3"
-AGENT_LABEL="v0.0.6"
+AGENT_VERSION="2026.12.05-4"
+AGENT_LABEL="v0.0.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -812,8 +812,11 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                fi
                for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; termux_front; echo "stopped ${#APPS[@]}";;
     rejoin_all) DELAY=$(clone_delay); local n=0
-               for p in "${APPS[@]}"; do url=$(want_url "$p"); [ -n "$url" ] || continue; rejoin_one "$p" "$url" || ok=0; n=$((n+1)); sleep "$DELAY"; done
-               [ "$n" -gt 0 ] || { echo 'no target set'; return 1; }; echo "rejoined $n";;
+               local o=0; for p in "${APPS[@]}"; do url=$(want_url "$p")
+                 if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
+                 else root "am force-stop '$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
+               [ $((n+o)) -gt 0 ] || { echo 'failed'; return 1; }
+               [ "$o" -gt 0 ] && { echo "rejoined $n, opened $o (no private link set)"; return 0; }; echo "rejoined $n";;
     cookie_signin) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_signin "$pkg" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     session_clone) session_clone "$(jq -r '.src // empty' <<<"$pl")" "$(jq -r '.dst // empty' <<<"$pl")"; return $?;;
@@ -827,8 +830,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; quiet_stop "$pkg"
                termux_guard; others_up "$pkg" || termux_front   # other clones running: nothing else on screen moves
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
-    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); [ -n "$url" ] || { echo 'no target set'; return 1; }; off_clear "$pkg"; rj_mark "$pkg"
-               rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
+    rejoin_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
+               # no private link on this phone: still bring the clone back (opened normally) and say why it is not in the server
+               if [ -z "$url" ]; then root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
+               rj_mark "$pkg"; rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
     push_script) write_script "$(jq -r '.name' <<<"$pl")" "$(jq -r '.body' <<<"$pl")" "$(jq -r '.ex // empty' <<<"$pl")" && echo pushed || { echo 'push failed'; return 1; };;
     remove_script) remove_script "$(jq -r '.name' <<<"$pl")"; echo removed;;
