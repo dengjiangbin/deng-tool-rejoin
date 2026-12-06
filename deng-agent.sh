@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-6"
+AGENT_VERSION="2026.12.06-7"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -1082,8 +1082,17 @@ quick_auto(){
     fi
     # OCR the screen to tokens with coordinates (tsv: ... left top width height conf text)
     tsv=$("$T" "$shot" stdout tsv 2>/dev/null)
-    code=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12 ~ /^[A-Z0-9]{6}$/ {cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print $12; exit}}')
-    [ -n "$code" ] && { ql "iter $i: got code $code from OCR text"; break; }
+    # is this actually the device-login code screen? it shows words like enter/code/device and a roblox.com URL. The
+    # landing/splash just shows the ROBLOX wordmark, which OCR misreads as a 6-char "code" (e.g. RABLOX) — don't trust
+    # a token off a non-code screen.
+    local ctx; ctx=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12{w=tolower($12); gsub(/[^a-z.]/,"",w); if(w ~ /^(enter|code|device|another|link|roblox\.com)/)c=1} END{print c+0}')
+    code=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" -v ctx="$ctx" '
+      NF>=12 && $12 ~ /^[A-Z0-9]{6}$/ {
+        u=toupper($12); gsub(/[^A-Z0-9]/,"",u);
+        if(u=="ROBLOX"||u=="RABLOX"||u=="R0BLOX"||u=="RQBLOX"||u=="SIGNIN"||u=="LOGOUT"||u=="SIGNUP"||u=="GOOGLE") next;  # logo/UI misreads
+        if(ctx!=1 && u !~ /[0-9]/) next;   # off the code screen, only trust a token that has a digit (real codes do)
+        cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print $12; exit} }')
+    [ -n "$code" ] && { ql "iter $i: got code $code from OCR text (codeScreen=$ctx)"; break; }
     tok=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2)print $12}' | tr '\n' ' ' | cut -c1-150)
     ql "iter $i: shot=${shotsz:-?}B ocr=[$tok]"
     # find a button WITHIN this clone's rect and input-tap its centre. priority: reveal-code > sign-in > switch-account.
