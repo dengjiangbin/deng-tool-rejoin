@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-8"
+AGENT_VERSION="2026.12.07-1"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -684,7 +684,7 @@ sd_cleanup(){ local p n=0
 # Delta sometimes throws a pushed key away (deletes its key files) and then asks for a key at every launch.
 # The last key pushed to each clone is kept in .keyput; when that clone's Delta folder has no key file left,
 # it is written back (never over a key that is there, so a key typed into Delta by hand stays).
-declare -A KHEAL_AT=()
+declare -A KHEAL_AT=() KHEAL_N=() KHEAL_WIN=() DGK_AT=()
 key_heal(){ local p list='' miss key kc now; now=$(date +%s)
   for p in "${APPS[@]}"; do [ -s "$BASE/.keyput/$p" ] && list+="$p "; done; [ -n "$list" ] || return 0
   miss=$(root "for p in $list; do d='$EXT_ROOT'/\$p/files/gloop/external/Internals; [ -d \"\$d\" ] || continue; [ -f \"\$d/Cache/license\" ] || [ -f \"\$d/cache/license\" ] || echo \$p; done" 2>/dev/null)
@@ -693,6 +693,14 @@ key_heal(){ local p list='' miss key kc now; now=$(date +%s)
     key=$(cat "$BASE/.keyput/$p" 2>/dev/null); [[ "$key" =~ ^[A-Za-z0-9._=-]+$ ]] || continue
     for kc in Cache cache; do put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/$kc/license" "$BASE/.keyput/$p" "$key" create >/dev/null 2>&1; done
     say "Delta removed the key of ${p##*.}; DENG put it back."
+    # repeated removals in a short window = Delta keeps rejecting this key (it is expired/invalid, not just missing).
+    # After a few, fetch a fresh Get-key ad link (tap Get key -> read the link -> Key Panel). Once per 30 min per clone.
+    [ $(( now - ${KHEAL_WIN[$p]:-0} )) -le 1800 ] || { KHEAL_WIN[$p]=$now; KHEAL_N[$p]=0; }
+    KHEAL_N[$p]=$(( ${KHEAL_N[$p]:-0} + 1 ))
+    if [ "${KHEAL_N[$p]}" -ge 3 ] && [ $(( now - ${DGK_AT[$p]:-0} )) -ge 1800 ]; then
+      DGK_AT[$p]=$now; say "Delta keeps rejecting ${p##*.}'s key — fetching a new Get-key link."
+      ( delta_getkey "$p" >/dev/null 2>&1 ) &
+    fi
   done; }
 # Clones not selected in DENG stay asleep: Roblox's own background jobs kept starting them, and they crashed within
 # seconds (segfault) about every hour. Android's background restriction stops that; selecting a clone again lifts it.
@@ -825,6 +833,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_refresh) cookie_refresh "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     ticket_launch) ticket_launch "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
@@ -986,6 +995,53 @@ cookie_check(){
 # --- UI helpers for hands-free Quick Sign-in (read the on-screen one-time code) ---
 # dump the foreground window's view tree (the clone must be on top) and hand back the XML
 ui_dump(){ root "uiautomator dump /data/local/tmp/wd.xml >/dev/null 2>&1; cat /data/local/tmp/wd.xml 2>/dev/null; rm -f /data/local/tmp/wd.xml 2>/dev/null"; }
+# Delta "Get key": when Delta keeps rejecting a clone's key, its overlay shows "Welcome back / Get key". That overlay is
+# a real Android view (NOT Roblox's GL surface), so uiautomator can read it. We bring the clone up, tap Get key, read the
+# ad link (auth.platorelay.com/...) that Delta hands to the browser straight from logcat, kill the browser, and send the
+# link to the website's Key Panel so it can be finished there. One tap, no OCR.
+DGK_LOG="$BASE/.deltalast"
+dgk(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$DGK_LOG"; }
+# find the bounds of the first node whose text/content-desc matches a pattern; prints "cx cy" or nothing
+ui_tap_xy(){ local xml="$1" pat="$2" b
+  b=$(printf '%s' "$xml" | sed 's/>/>\n/g' | grep -iE "$pat" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -1)
+  [ -n "$b" ] || return 1
+  local n; n=$(printf '%s' "$b" | grep -oE '[0-9]+' | tr '\n' ' '); set -- $n
+  [ $# -ge 4 ] || return 1; printf '%s %s' $(( ($1+$3)/2 )) $(( ($2+$4)/2 )); }
+delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  : > "$DGK_LOG"; dgk "start ${pkg##*.}"
+  exec_map
+  # bring the clone to the front so its Delta overlay is on top and tappable
+  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3
+  local xml; xml=$(ui_dump)
+  # is the Delta key screen actually up? (welcome back / get key / key system)
+  local onkey=0; printf '%s' "$xml" | grep -qiE 'get ?key|welcome back|key system|complete the key' && onkey=1
+  dgk "key screen: $([ "$onkey" = 1 ] && echo yes || echo 'NOT detected')"
+  root "logcat -c" >/dev/null 2>&1   # clear, so the link we read is the fresh one this tap opens
+  local xy; xy=$(ui_tap_xy "$xml" 'get ?key')
+  if [ -n "$xy" ]; then root "input tap $xy" >/dev/null 2>&1; dgk "tapped Get key @ ${xy// /,}"
+  else dgk "Get key button not found in overlay (see dump)"; dgk "seen: $(printf '%s' "$xml" | sed 's/>/>\n/g' | grep -oiE 'text="[^"]{1,40}"|content-desc="[^"]{1,40}"' | grep -vE '="" *$' | tr '\n' ' ' | cut -c1-400)"; fi
+  # the ad link is handed to the browser as a VIEW intent — read it from logcat (full URL, no OCR)
+  local url='' i
+  for i in $(seq 1 12); do sleep 1
+    url=$(root "logcat -d 2>/dev/null" | grep -oE 'https?://[A-Za-z0-9._-]*platorelay\.com/[A-Za-z0-9?=&._~%/-]+' | tail -1)
+    [ -n "$url" ] && break
+  done
+  [ -n "$url" ] && dgk "link: ${url:0:60}… (${#url}c)" || dgk "no platorelay link seen in logcat"
+  # kill whatever browser opened it (Chrome and the Samsung/other common ones)
+  for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
+  dgk "browser killed"
+  # bring the clone back up (the browser took the foreground)
+  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  if [ -n "$url" ]; then
+    api POST /api/device/delta-link "$(jq -nc --arg pkg "$pkg" --arg url "$url" '{pkg:$pkg,url:$url}')" >/dev/null 2>&1
+    dgk "sent to Key Panel (HTTP ${HTTP:-?})"
+    say "Delta key for ${pkg##*.} expired — a new Get-key link is in your Key Panel."
+    echo "delta getkey ${pkg##*.}: link sent to Key Panel"
+  else
+    say "Couldn't read a new Delta Get-key link for ${pkg##*.} (see diagnostic)."
+    echo "delta getkey ${pkg##*.}: no link (keyScreen=$onkey, button=$([ -n "$xy" ] && echo found || echo missing))"
+  fi
+  rm -f "$DGK_LOG.last" 2>/dev/null; return 0; }
 # every visible text / content-desc string, one per line
 ui_texts(){ printf '%s' "$1" | grep -oE '(text|content-desc)="[^"]*"' | sed -E 's/^[^"]*"//; s/"$//' | grep -v '^$'; }
 # pull a one-time code: a 5-8 char UPPERCASE alnum token containing at least one digit (skip obvious words)
@@ -1699,6 +1755,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   echo; echo "===== QUICK SIGN-IN (last run) ====="
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
+  echo; echo "===== DELTA GET-KEY (last run) ====="
+  if [ -f "$BASE/.deltalast" ]; then cat "$BASE/.deltalast" 2>/dev/null; else echo "  (no Get-key run yet)"; fi
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
   echo; echo "===== LAST DELTA KEY PUSH (trace) ====="; cat "$BASE/.keytrace" 2>/dev/null || echo "  (no push since v4.44)"
