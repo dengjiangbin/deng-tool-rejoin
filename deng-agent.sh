@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-1"
-AGENT_LABEL="v0.0.8"
+AGENT_VERSION="2026.12.06-2"
+AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -824,6 +824,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_refresh) cookie_refresh "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    ticket_launch) ticket_launch "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -1297,6 +1298,55 @@ cookie_refresh(){
   else
     fail; echo 'refresh: no new cookie'; return 1
   fi
+}
+# EXPERIMENT (superadmin test): faithful Android attempt at RAM's desktop ticket launch. Desktop hands the client a
+# one-time auth ticket via roblox-player:gameinfo:<ticket> and the client redeems it and logs in. Android has no such
+# ticket-launch entry point, so this is expected to open the app but NOT log it in — the test proves it either way.
+ticket_launch(){
+  local pkg="$1" cid="$2"
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+  ql(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.quicklast"; }
+  : > "$BASE/.quicklast"; ql "ticket-launch ${pkg##*.} <- bank cid $cid"
+  local body ck; body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  ck=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null); [ -n "$ck" ] || { echo 'cookie not found'; return 1; }
+  # mint the one-time auth ticket — the exact call RAM makes on desktop
+  local csrf; csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { ql 'no csrf (bank dead/flagged)'; echo 'bank cookie dead/flagged'; return 1; }
+  local tk; tk=$(curl -sS -m 20 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Referer: https://www.roblox.com/' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="rbx-authentication-ticket"{print $2}')
+  [ -n "$tk" ] || { ql 'no ticket minted'; echo 'no ticket minted'; return 1; }
+  ql "ticket minted (${#tk}c)"
+  # place to join + faithful launcher url, exactly as desktop builds it
+  local place; place=$(cfg_get PLACE_ID); [[ "$place" =~ ^[0-9]+$ ]] || { local u; u=$(want_url "$pkg"); place=$(printf '%s' "$u" | grep -oE 'placeId=[0-9]+' | head -1 | cut -d= -f2); }
+  [[ "$place" =~ ^[0-9]+$ ]] || place=121864768012064
+  local lt; lt=$(( $(date +%s) * 1000 ))
+  local pl="https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestGame&placeId=$place&isPlayTogetherGame=false"
+  local plenc; plenc=$(jq -rn --arg s "$pl" '$s|@uri')
+  # clone's browser tracker id (faithfulness)
+  local SQ bt T W me; SQ=$(command -v sqlite3 2>/dev/null); T="/data/data/$pkg/app_webview/Default/Cookies"
+  if [ -n "$SQ" ] && root "[ -e '$T' ]" 2>/dev/null; then me=$(id -u); W="$HOME/.tl.db"; rm -f "$W" "$W-wal" 2>/dev/null
+    root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; chown $me:$me '$W' '$W-wal' 2>/dev/null; chmod 600 '$W' '$W-wal' 2>/dev/null" 2>/dev/null
+    bt=$("$SQ" "$W" "select value from cookies where name='RBXEventTrackerV2' limit 1" 2>/dev/null | grep -oE 'browserid=[0-9]+' | head -1 | cut -d= -f2); rm -f "$W" "$W-wal" 2>/dev/null; fi
+  [[ "$bt" =~ ^[0-9]+$ ]] || bt=0
+  local base="1+launchmode:play+gameinfo:${tk}+launchtime:${lt}+placelauncherurl:${plenc}+browsertrackerid:${bt}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+  # close the clone, then try the ticket launch via the Android deep-link schemes it actually registers; log each result
+  root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 2
+  local r v tried=0
+  for v in "roblox-player:$base" "roblox:$base" "robloxmobile:$base" "robloxglobal:$base"; do
+    tried=$((tried+1)); r=$(root "am start -a android.intent.action.VIEW -d '$v' -p '$pkg'" 2>&1 | tr -d '\n' | cut -c1-140)
+    ql "vector $tried (${v%%:*}): $r"
+    printf '%s' "$r" | grep -qiE 'Starting|Events injected' && break; sleep 1
+  done
+  root "pidof '$pkg'" >/dev/null 2>&1 || root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1   # at least open it
+  # who the cookie is, then watch whether the app logs itself in as that account
+  local who uid uname; who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
+  ql "cookie account = ${uname:-?} (${uid:-?}); waiting ~40s for a login…"
+  local signed='' un2 SL="/data/data/$pkg/files/appData/LocalStorage/appStorage.json" i
+  for i in $(seq 1 10); do sleep 4; un2=$(root "cat '$SL' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null); [ -n "$un2" ] && { signed="$un2"; break; }; done
+  local out="ticket-launch ${pkg##*.}: ticket ok, tried $tried vector(s) -> ${signed:+logged in as $signed}${signed:-NOT logged in} (cookie=${uname:-?})"
+  ql "RESULT: $out"; echo "$out"
+  [ -n "$signed" ] && return 0 || return 1
 }
 cookie_signin(){
   local pkg="$1" cid="$2" body cookie
