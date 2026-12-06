@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-5"
+AGENT_VERSION="2026.12.06-6"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -1839,6 +1839,24 @@ update_round(){ local nt=0 na=0
   [ $nt = 0 ] && [ $na = 0 ] && { UPD_UNTIL=0; say "Up to date (agent $AGENT_VERSION, tool $(tool_ver))."; }
   return 0; }
 
+# Heal OCR (tesseract) once per agent version, in the background, so app-driven Quick Sign-in (quick_auto) is ready
+# the first time it is used — no one has to touch the phone. quick_auto still force-repairs on demand as a fallback.
+ensure_tesseract(){
+  local mk="$BASE/.tessver" T
+  [ "$(cat "$mk" 2>/dev/null)" = "$AGENT_VERSION" ] && return 0      # already handled this version
+  T=$(command -v tesseract 2>/dev/null)
+  if [ -n "$T" ] && "$T" --version >/dev/null 2>&1; then printf '%s' "$AGENT_VERSION" > "$mk" 2>/dev/null; return 0; fi
+  say "Preparing OCR (tesseract) for Quick Sign-in…"
+  export DEBIAN_FRONTEND=noninteractive
+  # refresh lists FIRST, then reinstall tesseract + leptonica + the C++/image libs together so their shared libs match
+  { yes '' | pkg update -y; yes '' | pkg install -y --reinstall tesseract leptonica libc++ libpng libjpeg-turbo libtiff; } >/dev/null 2>&1
+  T=$(command -v tesseract 2>/dev/null)
+  if ! { [ -n "$T" ] && "$T" --version >/dev/null 2>&1; }; then
+    { apt-get update -y; apt-get install -y --reinstall tesseract leptonica libc++; } >/dev/null 2>&1; T=$(command -v tesseract 2>/dev/null); fi
+  if [ -n "$T" ] && "$T" --version >/dev/null 2>&1; then say "OCR ready (tesseract healed)."
+  else say "OCR not ready yet; retries on next update, or Quick Sign-in forces it."; fi
+  printf '%s' "$AGENT_VERSION" > "$mk" 2>/dev/null; }   # once per version either way, so restarts don't re-run apt
+
 # ---------- main loop ----------
 loop(){
   say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
@@ -1851,7 +1869,7 @@ loop(){
   # commands already taken before a restart (an update restarts the agent): never run twice
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
-  load_apps; hb_install
+  load_apps; hb_install; ensure_tesseract &
   while true; do
     load_apps
     [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
