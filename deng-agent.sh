@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-7"
+AGENT_VERSION="2026.12.06-8"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -1095,13 +1095,29 @@ quick_auto(){
     [ -n "$code" ] && { ql "iter $i: got code $code from OCR text (codeScreen=$ctx)"; break; }
     tok=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{cx=$7+$9/2; cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2)print $12}' | tr '\n' ' ' | cut -c1-150)
     ql "iter $i: shot=${shotsz:-?}B ocr=[$tok]"
-    # find a button WITHIN this clone's rect and input-tap its centre. priority: reveal-code > sign-in > switch-account.
-    local tapped=0 pat xy
-    for pat in 'device|another|quick|code|withcode' 'signin|login|sign|log' 'addaccount|anotheraccount|switch|useanother'; do
-      xy=$(printf '%s' "$tsv" | awk -F'\t' -v p="$pat" -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12 && $12!=""{w=tolower($12); gsub(/[^a-z]/,"",w); cx=$7+$9/2; cy=$8+$10/2; if(w ~ p && w!="create" && w!="signup" && w!="up" && cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print int(cx)" "int(cy); exit}}')
-      [ -n "$xy" ] && { root "input tap ${xy% *} ${xy#* }" >/dev/null 2>&1; ql "iter $i: tapped '$pat' @ ${xy// /,}"; tapped=1; break; }
-    done
-    [ "$tapped" = 1 ] || { local mx=$(((RX1+RX2)/2)) ya=$(((RY1+RY2*2)/3)) yb=$(((RY1*2+RY2)/3)); [ "$RX2" = 99999 ] && { mx=540 ya=1400 yb=700; }; root "input swipe $mx $ya $mx $yb 200" >/dev/null 2>&1; ql "iter $i: no button matched, scrolled in rect"; }
+    # The real login flow (from the actual screens):
+    #   Welcome (ROBLOX + "Sign In"/"Create Account", no Password)  -> tap "Sign In"
+    #   Login FORM (a "Password" field is shown)                    -> SCROLL to reveal "Quick Sign-in" (it sits below
+    #                                                                  "Email Me a One-Time Code"); never tap the submit
+    #   "Quick Sign-in" in view                                     -> tap the "Quick" word (not "One-Time Code"/"Other…")
+    #   Code screen                                                 -> QR + code are read above.
+    # A swipe vector along the token cloud's LONG axis, reveal-below direction — works whether screencap is portrait or
+    # landscape (we don't assume orientation; we scroll the way the list actually extends on screen).
+    local SW; SW=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" '
+      NF>=12 && $12!=""{cx=$7+$9/2;cy=$8+$10/2; if(cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){n++; if(n==1){mnx=mxx=cx;mny=mxy=cy} if(cx<mnx)mnx=cx;if(cx>mxx)mxx=cx;if(cy<mny)mny=cy;if(cy>mxy)mxy=cy}}
+      END{ if(n<2)exit; if((mxy-mny)>=(mxx-mnx)){m=int((mnx+mxx)/2);print m,int(mny+(mxy-mny)*0.85),m,int(mny+(mxy-mny)*0.15)} else {m=int((mny+mxy)/2);print int(mnx+(mxx-mnx)*0.85),m,int(mnx+(mxx-mnx)*0.15),m} }')
+    local tapped=0 qxy sxy haspass
+    qxy=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12{w=tolower($12);gsub(/[^a-z]/,"",w);cx=$7+$9/2;cy=$8+$10/2; if(w=="quick"&&cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print int(cx)" "int(cy);exit}}')
+    haspass=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12{w=tolower($12);gsub(/[^a-z]/,"",w); if(w ~ /^password/){print 1;exit}}')
+    if [ -n "$qxy" ]; then
+      root "input tap ${qxy% *} ${qxy#* }" >/dev/null 2>&1; ql "iter $i: tapped Quick Sign-in @ ${qxy// /,}"; tapped=1
+    elif [ "$haspass" = 1 ]; then
+      [ -n "$SW" ] && { root "input swipe $SW 250" >/dev/null 2>&1; ql "iter $i: login form -> scrolled ($SW) to reveal Quick Sign-in"; tapped=1; }
+    else
+      sxy=$(printf '%s' "$tsv" | awk -F'\t' -v x1="$RX1" -v y1="$RY1" -v x2="$RX2" -v y2="$RY2" 'NF>=12{w=tolower($12);gsub(/[^a-z]/,"",w);cx=$7+$9/2;cy=$8+$10/2; if((w=="signin"||w=="sign"||w=="login")&&cx>=x1&&cx<=x2&&cy>=y1&&cy<=y2){print int(cx)" "int(cy);exit}}')
+      [ -n "$sxy" ] && { root "input tap ${sxy% *} ${sxy#* }" >/dev/null 2>&1; ql "iter $i: welcome -> tapped Sign In @ ${sxy// /,}"; tapped=1; }
+    fi
+    [ "$tapped" = 1 ] || { [ -n "$SW" ] && root "input swipe $SW 250" >/dev/null 2>&1; ql "iter $i: no button matched, scrolled ($SW)"; }
   done
   rm -f "$shot" 2>/dev/null
   if [ -z "$code" ]; then
