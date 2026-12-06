@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.05-4"
-AGENT_LABEL="v0.0.7"
+AGENT_VERSION="2026.12.06-1"
+AGENT_LABEL="v0.0.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -823,6 +823,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     quick_approve) quick_approve "$(jq -r '.cid // empty' <<<"$pl")" "$(jq -r '.code // empty' <<<"$pl")" "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     quick_auto) quick_auto "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    cookie_refresh) cookie_refresh "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
@@ -963,7 +964,12 @@ cookie_check(){
       [[ "$uid" =~ ^[0-9]+$ ]] || { rm -f "$hf"; continue; }
       av=$(curl -sS -m 15 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)
       newc=$(sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' "$hf" 2>/dev/null | tail -1)
-      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" --arg dbg "$dbg" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc,dbg:$dbg}]' <<<"$results")
+      # health extras: robux balance and Premium membership (read-only, from the account's own region)
+      local rbx prem
+      rbx=$(curl -sS -m 12 -H "Cookie: .ROBLOSECURITY=$ck" "https://economy.roblox.com/v1/users/$uid/currency" 2>/dev/null | jq -r '.robux // empty' 2>/dev/null)
+      [[ "$rbx" =~ ^[0-9]+$ ]] || rbx=''
+      prem=$(curl -sS -m 12 -H "Cookie: .ROBLOSECURITY=$ck" "https://premiumfeatures.roblox.com/v1/users/$uid/validate-membership" 2>/dev/null | tr -d '[:space:]')
+      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" --arg rbx "$rbx" --arg prem "$prem" --arg dbg "$dbg" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc,robux:($rbx|if .=="" then null else tonumber end),premium:($prem=="true"),dbg:$dbg}]' <<<"$results")
     elif [ "$code" = 401 ]; then
       # a clear "not authenticated" from Roblox: this cookie no longer works
       results=$(jq -c --argjson id "$id" --arg dbg "$dbg" '. + [{id:$id,dead:true,code:401,dbg:$dbg}]' <<<"$results")
@@ -1270,6 +1276,27 @@ quick_api(){
   QA_CK="$newck" QA_UID="$uid" QA_UN="$uname" QA_UD="$udisp" cookie_signin "$pkg" direct
   local rc=$?; ql "RESULT: quick-api ${pkg##*.} inject rc=$rc as $uname ($uid)"
   return $rc
+}
+# Refresh / un-expire a banked cookie: mint a brand-new .ROBLOSECURITY for the SAME account via the auth-ticket
+# redeem (the clone/phone's own region). Extends the cookie's life and recovers one that is close to expiring.
+# Read-only toward the account (no password, no settings change); the fresh value is banked, the old one retired.
+cookie_refresh(){
+  local cid="$1"; [[ "$cid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+  local body ck; body=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$cid" 2>/dev/null)
+  ck=$(jq -r '.cookie // empty' <<<"$body" 2>/dev/null); [ -n "$ck" ] || { echo 'cookie not found'; return 1; }
+  local fail; fail(){ api POST /api/device/cookie-refreshed "$(jq -nc --argjson id "$cid" '{id:$id,ok:false}')"; }
+  # 1) CSRF, 2) mint an authentication ticket, 3) redeem it -> Roblox returns a fresh cookie in Set-Cookie
+  local csrf; csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
+  [ -n "$csrf" ] || { fail; echo 'refresh: no csrf (cookie dead/flagged)'; return 1; }
+  local tk; tk=$(curl -sS -m 20 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Referer: https://www.roblox.com/' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="rbx-authentication-ticket"{print $2}')
+  [ -n "$tk" ] || { fail; echo 'refresh: no ticket'; return 1; }
+  local hdrs newck; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST -H 'RBXAuthenticationNegotiation: 1' -H 'Content-Type: application/json' -d "{\"authenticationTicket\":\"$tk\"}" 'https://auth.roblox.com/v1/authentication-ticket/redeem' 2>/dev/null | tr -d '\r')
+  newck=$(printf '%s' "$hdrs" | sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' | tail -1)
+  if [ "${#newck}" -gt 50 ]; then
+    api POST /api/device/cookie-refreshed "$(jq -nc --argjson id "$cid" --arg c "$newck" '{id:$id,ok:true,cookie:$c}')"; echo 'refreshed'
+  else
+    fail; echo 'refresh: no new cookie'; return 1
+  fi
 }
 cookie_signin(){
   local pkg="$1" cid="$2" body cookie
