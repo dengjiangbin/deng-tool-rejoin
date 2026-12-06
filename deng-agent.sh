@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-4"
+AGENT_VERSION="2026.12.06-5"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -1034,14 +1034,23 @@ quick_auto(){
   # tesseract may be PRESENT but unable to link its shared libs (a partial Termux install/upgrade -> "CANNOT
   # LINK EXECUTABLE"). command -v only proves the file exists, so verify it actually runs; repair if not.
   tess_ok(){ [ -n "$T" ] && "$T" --version >/dev/null 2>&1; }
-  if [ -n "$T" ] && ! tess_ok; then
-    ql "tesseract broken: $("$T" --version 2>&1 | tr '\n' ' ' | cut -c1-180); repairing"
-    pkg install -y tesseract leptonica libpng libjpeg-turbo libtiff >/dev/null 2>&1
-    apt-get install -y --reinstall tesseract leptonica >/dev/null 2>&1
+  tess_repair(){ local rep              # self-heal "CANNOT LINK" (tesseract<->leptonica skew from a half-done upgrade)
+    export DEBIAN_FRONTEND=noninteractive
+    # refresh the package lists FIRST — a stale list is why a bare reinstall keeps pulling the mismatched libs — then
+    # reinstall tesseract with leptonica and the C++/image libs they link, so every shared lib matches the repo again.
+    rep=$( { yes '' | pkg update -y; yes '' | pkg install -y --reinstall tesseract leptonica libc++ libpng libjpeg-turbo libtiff; } 2>&1 )
+    tess_ok || rep="$rep || $( { apt-get update -y; apt-get install -y --reinstall tesseract leptonica libc++; } 2>&1 )"
     T=$(command -v tesseract 2>/dev/null)
+    # keep a short, telling slice of the installer output so the diagnostic shows WHY if it still fails
+    printf '%s' "$rep" | tr '\n' ' ' | grep -oiE '(cannot link|cannot locate symbol|not found|unable to locate|could not|[0-9]+ (reinstalled|upgraded|newly installed)|is already the newest|no space left)[^|]*' | tr '\n' ';' | cut -c1-240; }
+  if [ -n "$T" ] && ! tess_ok; then
+    ql "tesseract broken: $("$T" --version 2>&1 | tr '\n' ' ' | cut -c1-140); repairing…"
+    local rlog; rlog=$(tess_repair); ql "repair: tess_ok=$(tess_ok && echo YES || echo no) :: ${rlog:-no installer output}"
+  elif [ -z "$T" ]; then
+    ql "tesseract not installed; installing…"; local rlog; rlog=$(tess_repair); ql "install: tess_ok=$(tess_ok && echo YES || echo no) :: ${rlog:-no installer output}"
   fi
-  tess_ok || { ql "RESULT: tesseract unusable: $([ -n "$T" ] && "$T" --version 2>&1 | tr '\n' ' ' | cut -c1-180 || echo 'not installed')"
-    echo "tesseract is broken on ${pkg##*.}'s phone ($([ -n "$T" ] && echo 'CANNOT LINK / missing library' || echo 'not installed')) — on the cloud phone run: pkg install -y tesseract leptonica"; return 1; }
+  tess_ok || { ql "RESULT: tesseract still unusable after repair: $([ -n "$T" ] && "$T" --version 2>&1 | tr '\n' ' ' | cut -c1-180 || echo 'not installed')"
+    echo "couldn't repair tesseract on ${pkg##*.}'s phone automatically — see the diagnostic's quick-sign-in 'repair:' line for the installer error"; return 1; }
   ql "tools: tesseract ok ($("$T" --version 2>&1 | head -1 | cut -c1-40)) zbar=${Z:+yes}${Z:-NO}"
   # cold-start the clone fresh so it opens on the login / account screen
   busy_mark "$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1
