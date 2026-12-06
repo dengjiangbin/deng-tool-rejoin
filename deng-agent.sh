@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-2"
+AGENT_VERSION="2026.12.06-3"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -1370,12 +1370,19 @@ cookie_signin(){
   fi
   # THE KEY STEP: ask Roblox's own player-hydration-service for the SIGNED hydration blob (what the app checks to be
   # "logged in"). Cookie auth, same call the app makes after login. If this returns the blob, a bare cookie -> session.
-  local hblob hsig hyd hcode
+  local hblob hsig hyd hcode hraw
   hyd=$(curl -sS -m 20 -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Accept: application/json' \
     -H 'User-Agent: Roblox/WinInet' 'https://apis.roblox.com/player-hydration-service/v1/players/signed' 2>/dev/null)
   hcode=$(tail -n1 <<<"$hyd"); hyd=$(sed '$d' <<<"$hyd")
-  hblob=$(jq -r '.playerHydrationBlob // .PlayerHydrationBlob // .blob // .data.playerHydrationBlob // empty' <<<"$hyd" 2>/dev/null)
-  hsig=$(jq -r '.playerHydrationSignature // .PlayerHydrationSignature // .signature // .data.playerHydrationSignature // empty' <<<"$hyd" 2>/dev/null)
+  hblob=$(jq -r '.playerHydrationBlob // .PlayerHydrationBlob // .blob // .data.playerHydrationBlob // .signedData.playerHydrationBlob // empty' <<<"$hyd" 2>/dev/null)
+  hsig=$(jq -r '.playerHydrationSignature // .PlayerHydrationSignature // .signature // .data.playerHydrationSignature // .signedData.playerHydrationSignature // empty' <<<"$hyd" 2>/dev/null)
+  # fall back to the signed-player POST shape some clients use, then keep a short snippet of the raw reply so the diagnostic reveals the true shape when it is still empty
+  if [ -z "$hblob" ]; then
+    local hyd2; hyd2=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$cookie" -H 'Accept: application/json' -H 'Content-Type: application/json' -H 'User-Agent: Roblox/WinInet' -d '{}' 'https://apis.roblox.com/player-hydration-service/v1/players/signed' 2>/dev/null)
+    local hb2; hb2=$(jq -r '.playerHydrationBlob // .PlayerHydrationBlob // .blob // .signedData.playerHydrationBlob // empty' <<<"$hyd2" 2>/dev/null)
+    [ -n "$hb2" ] && { hblob="$hb2"; hsig=$(jq -r '.playerHydrationSignature // .PlayerHydrationSignature // .signature // .signedData.playerHydrationSignature // empty' <<<"$hyd2" 2>/dev/null); hyd="$hyd2"; }
+  fi
+  hraw=$(printf '%s' "$hyd" | tr -d '\n\r\t' | cut -c1-120)
   local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
   [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
   local esc=${cookie//\'/\'\'}   # the cookie has no quotes, but be safe
@@ -1418,9 +1425,12 @@ cookie_signin(){
     fi
     rm -f "$AW" "$AW.n" 2>/dev/null
   fi
+  # the account just switched on this clone: drop the PREVIOUS account's cached private-server link so auto PS
+  # re-resolves for the NEW account (reuse its own server, else create one, else public) — stale link = "invalid link"
+  rm -f "$PS_CACHE/$pkg".* 2>/dev/null
   local url; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg" 2>/dev/null
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
-  echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) hydration=$([ -n "$hblob" ] && echo "GOT(${#hblob}c)" || echo "none(http $hcode)") tmpl=${tmpl:-none}]"
+  echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) hydration=$([ -n "$hblob" ] && echo "GOT(${#hblob}c)" || echo "none(http $hcode: ${hraw:-empty})") tmpl=${tmpl:-none}]"
 }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
