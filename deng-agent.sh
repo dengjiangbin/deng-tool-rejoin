@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.06-3"
+AGENT_VERSION="2026.12.06-4"
 AGENT_LABEL="v0.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
@@ -486,18 +486,19 @@ ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies
 # Join link of a private server the clone's account owns (the id from create or from my-private-servers).
 # Roblox's create and list answers carry no link: PATCH /v1/vip-servers/{id} returns it (switching the server on if it
 # was off); a server that has no join code yet gets one with newJoinCode. Prints the clone deep link, or nothing.
-ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link code dl body
+ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link dl body
   for body in '{"active":true}' '{"active":true,"newJoinCode":true}'; do
-    r=''; link=''; code=''; dl=''
+    r=''; link=''; dl=''
     r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "$body" "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
-    link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null); code=$(jq -r '.joinCode // empty' <<<"$r" 2>/dev/null)
-    if [ -n "$link" ]; then
-      [[ "$link" =~ privateServerLinkCode= && ! "$link" =~ /games/[0-9] ]] && link="https://www.roblox.com/games/$place?${link#*\?}"
-      dl=$(to_deeplink "$link" 2>/dev/null)
-    fi
-    [ -z "$dl" ] && [[ "$code" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && dl="roblox://placeId=$place&linkCode=$code"
-    if [ -n "$dl" ] && ps_valid "$dl"; then printf '%s' "$dl"; return 0; fi
-    pslog "link for server $id ($body): $(printf '%s' "$r" | tr -d '\n' | cut -c1-160)"
+    link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null)
+    # Roblox RETIRED the old placeId&linkCode deep link — the app answers "This link doesn't exist" for it. The only
+    # link that opens a private server on the app now is the new share link ( /share?code=…&type=Server ), which the
+    # vip-servers endpoint returns in .link. Build the deep link from .link and keep it ONLY if it is that new form;
+    # never hand the clone the obsolete joinCode link (that was the "invalid link" bug), fall through to public instead.
+    [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
+    if [[ "$dl" =~ ^roblox://navigation/share_links\?code= ]] && ps_valid "$dl"; then printf '%s' "$dl"; return 0; fi
+    if [ -n "$link" ]; then pslog "link for server $id ($body): .link=$(printf '%s' "$link" | sed -E 's/(code=)[A-Za-z0-9_-]+/\1<hidden>/g' | cut -c1-120) (not the new share form, skipped)"
+    else pslog "link for server $id ($body): no .link in response: $(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-200)"; fi
   done
   return 1; }
 auto_ps(){ local pkg="$1" place="$2"
