@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-13"
-AGENT_LABEL="v0.2.13"
+AGENT_VERSION="2026.12.08-14"
+AGENT_LABEL="v0.2.14"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -668,6 +668,28 @@ local_script_file(){ # name outfile
 key_files(){ # pkg -> plain/JSON key files Delta already uses for this clone (besides our cache file)
   # -iname so we catch whatever case this Delta build uses (license/License, in cache/ or Cache/)
   root "find '$EXT_ROOT/$1/files' '/data/data/$1/files' -maxdepth 6 -type f \( -iname license -o -iname .license -o -iname 'license.*' -o -iname key \) ! -name '*.deng.*.tmp' 2>/dev/null | head -12" 2>/dev/null; }
+# Delete the Delta key (the license file) of one clone, or of every Delta clone when no clone is given. Shared Delta
+# clones all read ONE license file, so deleting it for one deletes it for all of them. DENG's own copy (.keyput) goes too,
+# or the key heal would write it straight back. Clones already running keep the key Delta loaded until they restart.
+del_key(){ local only="${1:-}" p f n=0 sd=0 SDD=/storage/emulated/0/Delta/Internals; local -a targets=()
+  exec_map
+  [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
+  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) ;; *) continue;; esac
+    case "$only" in '') targets+=("$p");; @sdelta) [ "${EXE[$p]}" = sdelta ] && targets+=("$p");; *) [ "$p" = "$only" ] && targets+=("$p");; esac; done
+  [ ${#targets[@]} -gt 0 ] || { echo 'no Delta clone to delete a key from'; return 1; }
+  for p in "${targets[@]}"; do
+    if [ "${EXE[$p]}" = sdelta ]; then
+      [ $sd = 1 ] || { root "for f in '$SDD/Cache/license' '$SDD/cache/license'; do [ -e \"\$f\" ] && rm -f \"\$f\" && echo x; done" 2>/dev/null | grep -q x && n=$((n+1)); sd=1; }
+    else
+      root "for f in '$EXT_ROOT/$p/files/gloop/external/Internals/Cache/license' '$EXT_ROOT/$p/files/gloop/external/Internals/cache/license'; do [ -e \"\$f\" ] && rm -f \"\$f\" && echo x; done" 2>/dev/null | grep -q x && n=$((n+1))
+      while IFS= read -r f; do [ -n "$f" ] || continue; case "${f##*/}" in license|License|LICENSE|.license) root "rm -f '$f'" >/dev/null 2>&1;; esac; done < <(key_files "$p")
+    fi
+    rm -f "$BASE/.keyput/$p" 2>/dev/null
+  done
+  [ -z "$only" ] && rm -f "$BASE/.keypushed" "$BASE/.dgk.lastlink" 2>/dev/null
+  root sync >/dev/null 2>&1; scan_key
+  say "Delta key deleted on ${#targets[@]} clone(s)$([ $sd = 1 ] && echo ' (shared key file)')."
+  echo "Delta key deleted on ${#targets[@]} clone$([ ${#targets[@]} = 1 ] || echo s)$([ $sd = 1 ] && echo ' (one shared key file for all shared-Delta clones)'). Running clones keep their key until they restart."; }
 ktrace(){ printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$BASE/.keytrace" 2>/dev/null; }   # key push trace (never the key itself)
 put_key_file(){ # path keyfile key [create]
   local f="$1" kt="$2" key="$3" create="${4:-}" old new t="$1.deng.$$.tmp" check
@@ -1118,6 +1140,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                   echo 'settings saved';;
     set_key) local only=''; only=$(jq -r '.pkg // empty' <<<"$pl"); [ -n "$only" ] && { allowed "$only" || { echo 'unknown clone'; return 1; }; }
              write_key "$(jq -r '.key' <<<"$pl")" "$(jq -r '.mode' <<<"$pl")" "$only" || ok=0;;   # a failed push must not ack as success
+    del_key) local only=''; only=$(jq -r '.pkg // empty' <<<"$pl"); [ -n "$only" ] && { allowed "$only" || { echo 'unknown clone'; return 1; }; }
+             del_key "$only";;
     set_packages) set_packages "$pl"; local rcp=$?; bg_policy >&2; return $rcp;;
     update_agent) # the website says which versions are current: keep trying until both are in (up to 5 minutes)
                   local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
@@ -2258,7 +2282,7 @@ worker(){
     res=$(run_command "$act" "$pl"); rc=$?
     rm -f "$BASE/.wbusy"; : > "$BASE/.cmd_at"
     say "← $act (#$id) $([ $rc = 0 ] && echo ok || echo FAILED): $(printf '%s' "$res" | tr '\n' ' ' | cut -c1-200)"
-    case "$act" in set_key|set_packages) : > "$BASE/.rescan";; esac   # main loop re-reads key status + users right away
+    case "$act" in set_key|del_key|set_packages) : > "$BASE/.rescan";; esac   # main loop re-reads key status + users right away
     api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
   done
 }
