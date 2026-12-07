@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-10"
-AGENT_LABEL="v0.1.8"
+AGENT_VERSION="2026.12.07-11"
+AGENT_LABEL="v0.1.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1030,7 +1030,11 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null)
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
   xy=$(ocr_tap_getkey "$tsv")
-  root "logcat -c" >/dev/null 2>&1   # clear, so the link we read is the fresh one this tap opens
+  # clean slate so we NEVER return a stale/expired link: clear logcat and kill any browser left from a previous run,
+  # then stamp the tap time — we only accept a Chrome-History row visited AFTER this moment (a fresh link, not a cached one).
+  root "logcat -c" >/dev/null 2>&1
+  for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
+  local tapT; tapT=$(date +%s)
   if [ -n "$xy" ]; then root "input tap $xy" >/dev/null 2>&1; dgk "tapped Get key @ ${xy// /,}"
   else
     local osd; osd=$("$t" "$shot" stdout --psm 0 2>/dev/null | tr '\n' ' ' | grep -oE 'Orientation in degrees: [0-9]+|Rotate: [0-9]+' | tr '\n' ' ')
@@ -1046,15 +1050,20 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # 1) longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap first try
   cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
   has_token "$cand" && url="$cand"
-  # 2) Chrome History DB — the full, untruncated, correct-subdomain URL. Copy it out (+wal/+shm) and query newest.
+  # 2) Chrome History DB — the full, untruncated, correct-subdomain URL. Copy it out (+wal/+shm) and take the newest row
+  #    that was visited AFTER this tap (Chrome time = (unix+11644473600)*1e6), so we never return an old/expired link.
   if ! has_token "$url" && [ -n "$SQL3" ]; then
-    for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
-      pkg_b=${bp%%|*}; rel=${bp##*|}
-      root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
-      [ -s "$hdb" ] || continue
-      cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
-      rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
-      has_token "$cand" && { url="$cand"; dgk "link from Chrome History (${pkg_b##*.})"; break; }
+    local ctmin=$(( (tapT - 5 + 11644473600) * 1000000 )) try
+    for try in 1 2 3 4 5; do
+      for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
+        pkg_b=${bp%%|*}; rel=${bp##*|}
+        root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
+        [ -s "$hdb" ] || continue
+        cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' AND last_visit_time > $ctmin ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
+        rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
+        has_token "$cand" && { url="$cand"; dgk "fresh link from Chrome History (${pkg_b##*.}), try $try"; break; }
+      done
+      has_token "$url" && break; sleep 2
     done
   fi
   # 3) last resort: Chrome's on-screen address bar (clipped; may drop the subdomain, so normalise the host)
