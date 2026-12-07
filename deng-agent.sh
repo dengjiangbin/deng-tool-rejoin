@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-3"
-AGENT_LABEL="v0.2.3"
+AGENT_VERSION="2026.12.08-4"
+AGENT_LABEL="v0.2.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -688,6 +688,8 @@ sd_cleanup(){ local p n=0
 # The last key pushed to each clone is kept in .keyput; when that clone's Delta folder has no key file left,
 # it is written back (never over a key that is there, so a key typed into Delta by hand stays).
 declare -A KHEAL_AT=() KHEAL_N=() KHEAL_WIN=() DGK_AT=()
+declare -A DGKFAIL=() DGKFAIL_AT=()   # consecutive OCR-not-found per clone, and when we last mailed about it (rule F)
+declare -A DGK_SENT=()   # when a link was last sent for a clone (rule B: refresh an unanswered link)
 # ---- Delta key gate: never open every Delta clone when there is no Delta key ----
 # A Delta clone with no key file only sits on Delta's key screen. So: one clone (the "probe") opens alone and DENG taps
 # Get key on it and sends the link (panel + Discord); every other keyless Delta clone is HELD closed. The Termux tool
@@ -714,6 +716,15 @@ hold_sync(){ local p probe='' parked='' n=0 held='' now anyhealthy='' proven='' 
   [ ${#APPS[@]} -gt 0 ] || return 0
   [ ${#EXE[@]} -gt 0 ] || exec_map   # executor of each clone (Delta / shared Delta / Arceus X)
   for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) [ -f "$BASE/.dgkpause/$p" ] && parked=1; healthy "$p" && anyhealthy=1;; esac; done
+  # Rule B: a link we posted 25 min ago with no key back is probably expired. Un-park that clone so it opens again and
+  # fetches a FRESH link (the server then marks the old Discord message stale and the bot replaces it). Only one at a time.
+  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) ;; *) continue;; esac
+    [ -f "$BASE/.dgkpause/$p" ] || continue
+    [ -n "${DGK_SENT[$p]:-}" ] && [ $(( now - ${DGK_SENT[$p]} )) -ge 1500 ] || continue
+    dgk_busy && break
+    DGK_SENT[$p]=$now; rm -f "$BASE/.dgkpause/$p" 2>/dev/null; off_clear "$p"
+    dgk "link for ${p##*.} unanswered 25m — re-opening it to fetch a fresh one"; break
+  done
   # A Delta clone in game right now PROVES the current key works. We remember that for 20 min; a Start-restart or a new
   # key push clears it, which forces the next Start to open ONE test clone and wait for its heartbeat before the rest.
   if [ -n "$anyhealthy" ]; then : > "$PROVEN"; rm -f "$KEYTEST" 2>/dev/null; proven=1
@@ -1185,11 +1196,21 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     dgk "sent to Key Panel (HTTP ${HTTP:-?})"
     say "Delta key for ${pkg##*.} expired — a new Get-key link is in your Key Panel."
     echo "delta getkey ${pkg##*.}: link sent to Key Panel"
+    DGKFAIL[$pkg]=0; DGK_SENT[$pkg]=$(date +%s)
   elif [ -n "$url" ]; then
     dgk "link INCOMPLETE (Android clipped it in the log) — not sending, no mail. raw='$url'"
     echo "delta getkey ${pkg##*.}: only a truncated link — not sent (see diagnostic)"
   else
     echo "delta getkey ${pkg##*.}: no link (button=$([ -n "$xy" ] && echo tapped || echo 'not found by OCR'))"
+    # Rule F: after 3 Get-key tries in a row where OCR could not find the button, mail a heads-up with what OCR DID read,
+    # so the owner knows the auto-fetch is stuck and what the screen looks like. Resets on the next success.
+    if [ -z "$xy" ]; then DGKFAIL[$pkg]=$(( ${DGKFAIL[$pkg]:-0} + 1 ))
+      if [ "${DGKFAIL[$pkg]}" -ge 3 ] && [ $(( $(date +%s) - ${DGKFAIL_AT[$pkg]:-0} )) -ge 3600 ]; then DGKFAIL_AT[$pkg]=$(date +%s)
+        local words; words=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-200)
+        api POST /api/device/getkey-fail "$(jq -nc --arg pkg "$pkg" --argjson tries "${DGKFAIL[$pkg]}" --arg ocr "$words" '{pkg:$pkg,tries:$tries,ocr:$ocr}')" >/dev/null 2>&1
+        dgk "mailed Get-key-stuck heads-up (${DGKFAIL[$pkg]} tries)"
+      fi
+    fi
   fi
   rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 0; }
 # --- Delta reject WATCHER (the real trigger) ---
