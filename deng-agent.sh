@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-10"
-AGENT_LABEL="v0.2.10"
+AGENT_VERSION="2026.12.08-11"
+AGENT_LABEL="v0.2.11"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1258,6 +1258,19 @@ ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
     if(t=="get"){gx=cx; gy=cy; gf=1; next}
     if(t=="key" && gf && (cy-gy)<40 && (gy-cy)<40 && cx>gx){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit} }
   END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
+# Delta copies the Get-key link to the clipboard when Get key is tapped. Read it with a root binder call to the clipboard
+# service (getPrimaryClip is call 3 on Android 9-10; 2/4 tried too) and decode the reply (UTF-16 text in little-endian
+# 32-bit words). Android 10+ may refuse a reader that is not the app on screen: then this prints nothing.
+clip_get(){ local c raw u
+  for c in 3 2 4; do
+    raw=$(root "service call clipboard $c s16 com.android.shell i32 0" 2>/dev/null) || continue
+    u=$(printf '%s\n' "$raw" | awk '{ for(i=1;i<=NF;i++) if($i ~ /^[0-9a-f]{8}$/) for(j=7;j>=1;j-=2) print substr($i,j,2) }' |
+      awk 'function h(x,  i,v){v=0; for(i=1;i<=2;i++) v=v*16+index("0123456789abcdef",substr(x,i,1))-1; return v}
+           { b[n++]=h($1) } END{ for(i=0;i+1<n;i+=2){ c=b[i]+256*b[i+1]; if(c>=32&&c<127) printf "%c",c; else printf "\n" } }' |
+      grep -oE "https?://[A-Za-z0-9.-]*platorelay\.com/a\?d=[A-Za-z0-9_-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+    [ -n "$u" ] && { printf '%s' "$u"; return 0; }
+  done; return 1; }
+clip_clear(){ root "service call clipboard 2 s16 com.android.shell i32 0" >/dev/null 2>&1; true; }
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
   : > "$DGK_LOCK"; busy_mark "$pkg"   # per-phone Get-key lock + tell the monitor not to rejoin-count this clone while we work it
@@ -1298,7 +1311,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # then stamp the tap time — we only accept a Chrome-History row visited AFTER this moment (a fresh link, not a cached one).
   root "logcat -c" >/dev/null 2>&1
   for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
-  local tapT; tapT=$(date +%s)
+  local tapT; tapT=$(date +%s); clip_clear
   if [ -n "$xy" ]; then root "input tap $xy" >/dev/null 2>&1; dgk "tapped Get key @ ${xy// /,}"
   else
     local osd; osd=$("$t" "$shot" stdout --psm 0 2>/dev/null | tr '\n' ' ' | grep -oE 'Orientation in degrees: [0-9]+|Rotate: [0-9]+' | tr '\n' ' ')
@@ -1314,8 +1327,16 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # 1) the longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap
   # 2) Chrome's History DB — the full, untruncated, correct-subdomain URL. Copied out (+wal/+shm); only a row visited
   #    AFTER this tap (Chrome time = (unix+11644473600)*1e6), so an old/expired link is never returned.
+  # 0) the clipboard: Delta puts the full link there on the tap. If we can read it, Chrome is closed at once.
+  local ci last; last=$(cat "$BASE/.dgk.lastlink" 2>/dev/null)
+  if [ -n "$xy" ]; then for ci in 1 2 3 4 5; do sleep 0.6; cand=$(clip_get)
+      has_token "$cand" && [ "$cand" != "$last" ] && { url="$cand"; break; }; done
+    if has_token "$url"; then dgk "full link from the clipboard (check $ci) — closing the browser now"
+      for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
+    else dgk "clipboard: no new link (Android may not let DENG read it) — reading it from Chrome instead"; fi
+  fi
   local ctmin=$(( (tapT - 5 + 11644473600) * 1000000 )) try
-  for try in $(seq 1 20); do sleep 1.5
+  has_token "$url" || for try in $(seq 1 20); do sleep 1.5
     cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
     has_token "$cand" && { url="$cand"; dgk "link from logcat after ${try} checks"; break; }
     [ -n "$SQL3" ] || continue
@@ -1357,7 +1378,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     dgk "sent to Key Panel (HTTP ${HTTP:-?})"
     say "Delta key for ${pkg##*.} expired — a new Get-key link is in your Key Panel."
     echo "delta getkey ${pkg##*.}: link sent to Key Panel"
-    DGKFAIL[$pkg]=0; DGK_SENT[$pkg]=$(date +%s)
+    DGKFAIL[$pkg]=0; DGK_SENT[$pkg]=$(date +%s); printf '%s' "$url" > "$BASE/.dgk.lastlink" 2>/dev/null
   elif [ -n "$url" ]; then
     rm -f "$BASE/.dgkpause/$pkg" 2>/dev/null; off_clear "$pkg"   # not a real wait: don't park
     dgk "link INCOMPLETE (Android clipped it in the log) — not sending, left ${pkg##*.} to retry"
