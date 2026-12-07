@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-9"
-AGENT_LABEL="v0.2.9"
+AGENT_VERSION="2026.12.08-10"
+AGENT_LABEL="v0.2.10"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -797,6 +797,10 @@ kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
   root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
   tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); rm -f "$shot" 2>/dev/null
   v=$(kw_classify "$tsv"); words=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-160)
+  # Delta's key screen: tap Get key right away, with the button position read just now (Get-key does not OCR again)
+  local xy; [ "$v" = key ] && xy=$(ocr_tap_getkey "$tsv")
+  if [ -n "$xy" ] && ! dgk_busy; then printf '%s keyfired %s\n' "$(date +%s)" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"
+    kwlog "Delta key screen on ${P##*.} -> Get-key at once"; KW_TSV=$tsv delta_getkey "$P" "at:$xy" >/dev/null 2>&1; return 0; fi
   printf '%s %s %s\n' "$(date +%s)" "${v:-other}" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"; }
 kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
   ( kw_look "$1" ) >/dev/null 2>&1 & echo $! > "$KWL.pid"; }
@@ -872,8 +876,8 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
     if [[ "$vt" =~ ^[0-9]+$ ]] && [ "$vt" -gt "$(kw_num lookseen)" ]; then kw_set lookseen="$vt"
       gk=$(kw_num gk)
       if [ "$v" = key ]; then gk=$((gk+1)); else gk=0; fi; kw_set gk="$gk"
-      if [ "$gk" -ge 2 ]; then kw_set gk=0; DGK_AT[$P]=$now
-        kwlog "Delta key screen on ${P##*.} (read twice) -> Get-key"; say "No working Delta key on ${P##*.} — grabbing a Get-key link."
+      if [ "$gk" -ge 1 ]; then kw_set gk=0; DGK_AT[$P]=$now
+        kwlog "Delta key screen on ${P##*.} -> Get-key"; say "No working Delta key on ${P##*.} — grabbing a Get-key link."
         ( delta_getkey "$P" >/dev/null 2>&1 ) & return 0; fi
       if [ "$v" = lobby ] && [ $age -ge 45 ] && [ "$(kw_num nudges)" -lt 2 ] && [ $((now - $(kw_num nudgeat))) -ge 60 ]; then
         u=$(want_url "$P")
@@ -999,6 +1003,18 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                local nh=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] || nh=$((nh+1)); done
                if [ "$nh" = 0 ]; then [ "$(mon_on)" = true ] || timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1
                  echo "waiting for the Delta key (a Get-key link is out) — the clones open by themselves when it arrives"; return 0; fi
+               # Only the key-check probe can open (the rest are held): open it ourselves straight into the game FULL
+               # SCREEN. The Termux Start would put it in a grid tile first and it would have to be reopened (~1 min lost).
+               local kp; kp=$(kw_get probe)
+               if [ "$(kw_get phase)" = probe ] && [ -n "$kp" ] && [ "$nh" = 1 ] && [ ! -f "$HOLDD/$kp" ]; then
+                 if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # a restart closes what is running first
+                   for p in "${APPS[@]}"; do kw_alive "$p" && root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2; fi
+               fi
+               if [ "$(kw_get phase)" = probe ] && [ -n "$kp" ] && [ "$nh" = 1 ] && [ ! -f "$HOLDD/$kp" ] && ! kw_alive "$kp"; then
+                 busy_mark "$kp"; kw_set opened="$(date +%s)"
+                 [ "$(mon_on)" = true ] || timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1   # monitor on: it opens the rest once the key is confirmed
+                 rm -f "${C616_CFG%/*}/rjlog/$kp"; kw_open "$kp" >/dev/null 2>&1
+                 echo "started 1 clone (${kp##*.} checks the Delta key full screen; the others open when it is in game)"; return 0; fi
                # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
                # the monitor already looks after clones started one by one (▶ on a clone): open the clones that are not
                # running yet, one after another like the Termux Start, and leave the running ones alone (a restart closes them first)
@@ -1266,7 +1282,8 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # wait mode: the clone must JOIN the game first, then Delta shows its "Get key" overlay, then OCR can see it. A
   # cold join + Delta init takes a while, so watch up to ~3 min while the clone is alive. Non-wait takes one shot.
   local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=30
-  while :; do rm -f "$shot" 2>/dev/null
+  case "${2:-}" in at:*) xy=${2#at:}; tries=0; tsv="$KW_TSV"; dgk "Get key found by the key watcher @ ${xy// /,} — tapping it now";; esac
+  [ -n "$xy" ] || while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
     [ -n "$xy" ] && break
@@ -1293,26 +1310,25 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   has_token(){ printf '%s' "$1" | grep -qE '\?d=|/a\?|[?&][A-Za-z0-9_]+='; }
   local url='' cand durl me2 bp pkg_b rel hdb="/data/local/tmp/.hist.db"; me2=$(id -u)
   local SQL3; SQL3=$(command -v sqlite3 2>/dev/null)
-  sleep 7   # let Chrome open the page and write it to History
-  # 1) longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap first try
-  cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
-  has_token "$cand" && url="$cand"
-  # 2) Chrome History DB — the full, untruncated, correct-subdomain URL. Copy it out (+wal/+shm) and take the newest row
-  #    that was visited AFTER this tap (Chrome time = (unix+11644473600)*1e6), so we never return an old/expired link.
-  if ! has_token "$url" && [ -n "$SQL3" ]; then
-    local ctmin=$(( (tapT - 5 + 11644473600) * 1000000 )) try
-    for try in 1 2 3 4 5; do
-      for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
-        pkg_b=${bp%%|*}; rel=${bp##*|}
-        root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
-        [ -s "$hdb" ] || continue
-        cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' AND last_visit_time > $ctmin ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
-        rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
-        has_token "$cand" && { url="$cand"; dgk "fresh link from Chrome History (${pkg_b##*.}), try $try"; break; }
-      done
-      has_token "$url" && break; sleep 2
+  # Poll every 1.5 s for up to ~30 s (Chrome needs a moment to open the page and write it to History):
+  # 1) the longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap
+  # 2) Chrome's History DB — the full, untruncated, correct-subdomain URL. Copied out (+wal/+shm); only a row visited
+  #    AFTER this tap (Chrome time = (unix+11644473600)*1e6), so an old/expired link is never returned.
+  local ctmin=$(( (tapT - 5 + 11644473600) * 1000000 )) try
+  for try in $(seq 1 20); do sleep 1.5
+    cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+    has_token "$cand" && { url="$cand"; dgk "link from logcat after ${try} checks"; break; }
+    [ -n "$SQL3" ] || continue
+    for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
+      pkg_b=${bp%%|*}; rel=${bp##*|}
+      root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
+      [ -s "$hdb" ] || continue
+      cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' AND last_visit_time > $ctmin ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
+      rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
+      has_token "$cand" && { url="$cand"; dgk "fresh link from Chrome History (${pkg_b##*.}) after ${try} checks"; break; }
     done
-  fi
+    has_token "$url" && break
+  done
   # 3) last resort: Chrome's on-screen address bar (clipped; may drop the subdomain, so normalise the host)
   if ! has_token "$url"; then
     durl=$(ui_dump | grep -oE "([A-Za-z0-9-]+\.)*platorelay\.com[A-Za-z0-9?=&._~%/-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
