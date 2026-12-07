@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-7"
-AGENT_LABEL="v0.2.7"
+AGENT_VERSION="2026.12.08-8"
+AGENT_LABEL="v0.2.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -322,7 +322,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end)')','
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -710,59 +710,160 @@ delta_key_ok(){ case "${EXE[$1]:-}" in
     delta) root "for f in '$EXT_ROOT/$1/files/gloop/external/Internals/Cache/license' '$EXT_ROOT/$1/files/gloop/external/Internals/cache/license'; do [ -s \"\$f\" ] && exit 0; done; exit 1" >/dev/null 2>&1;;
     sdelta) root "[ -s /storage/emulated/0/Delta/Internals/Cache/license ] || [ -s /storage/emulated/0/Delta/Internals/cache/license ]" >/dev/null 2>&1;;
     *) return 0;; esac; }
-HOLD_SAID=''
-PROVEN="$BASE/.keyproven"; KEYTEST="$BASE/.keytest"
-hold_sync(){ local p probe='' parked='' n=0 held='' now anyhealthy='' proven='' testc=''; now=$(date +%s); mkdir -p "$HOLDD" 2>/dev/null
+# ---- Delta KEY WATCHER: the one start rule (agent v0.2.8) ----
+# Delta clones that share one key pass or fail together. So while the key is NOT confirmed, exactly ONE Delta clone
+# (the probe) is worked and every other Delta clone is held (the Termux tool's Start and monitor skip held clones):
+#   probe : the probe opens straight into the game. Every ~10 s, for up to 5 min:
+#             a fresh heartbeat from a clone opened after the key went unconfirmed -> CONFIRMED: holds lifted, the
+#               monitor opens the rest one by one
+#             Delta's "Get key" screen read twice in a row -> Get-key flow (link to the panel/Discord)
+#             Roblox home screen (lobby) -> sent into the game again (at most twice per launch)
+#             probe closed/crashed -> opened again
+#           5 min with neither heartbeat nor key screen -> reopened once; if that fails too the owner is mailed and the
+#           probe is retried every 10 min. Never a silent freeze: the probe is always being worked.
+#   wait  : a link was sent and the probe is parked. The key push brings the probe back first (it re-checks the new key);
+#           if no key comes back in 25 min the probe reopens to fetch a FRESH link.
+#   ok    : confirmed, nothing held. Back to probe when every Delta clone has closed (the next Start re-checks the key),
+#           when the shared key file is gone and a clone is not in game, or when a >24h-old key has a clone that cannot
+#           get back in game (rule 4). Healthy clones in game are never closed or held (rule 5).
+# All state is one file ($KW), so nothing leaks between the agent loop, the command worker and a Get-key run.
+KW="$BASE/.kw"; KWLOG="$BASE/.kwlog"; KWL="$BASE/.kw.look"; UNIT=''
+kw_get(){ sed -n "s/^$1=//p" "$KW" 2>/dev/null | tail -1; }
+kw_num(){ local v; v=$(kw_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf 0; }
+kw_set(){ local kv k t="$KW.$$.$RANDOM"; cp "$KW" "$t" 2>/dev/null || : > "$t"
+  for kv in "$@"; do k=${kv%%=*}; sed -i "/^$k=/d" "$t" 2>/dev/null; printf '%s\n' "$kv" >> "$t"; done; mv -f "$t" "$KW"; }
+kwlog(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$KWLOG"
+  [ "$(wc -l < "$KWLOG" 2>/dev/null || echo 0)" -gt 300 ] && { tail -200 "$KWLOG" > "$KWLOG.t" && mv -f "$KWLOG.t" "$KWLOG"; }; true; }
+kw_unit(){ local p o=''; for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) o+="$p ";; esac; done; printf '%s' "${o% }"; }
+kw_alive(){ root "pidof '$1'" >/dev/null 2>&1; }
+# hold exactly the given clones; every other clone is released
+kw_holds(){ local want=" $* " p f; mkdir -p "$HOLDD" 2>/dev/null
+  for p in $UNIT; do if [[ "$want" == *" $p "* ]]; then [ -f "$HOLDD/$p" ] || : > "$HOLDD/$p"; else rm -f "$HOLDD/$p" 2>/dev/null; fi; done
+  for f in "$HOLDD"/*; do [ -f "$f" ] || continue; [[ " $UNIT " == *" ${f##*/} "* ]] || rm -f "$f"; done; true; }
+# a Delta clone whose process started at/after $1 is in game with a fresh heartbeat -> prints it (proof the key works)
+kw_confirmed(){ local p ps; for p in $UNIT; do healthy "$p" || continue; ps=$(hfield "$p" 4); [[ "$ps" =~ ^[0-9]+$ ]] || continue
+    [ $((ps + 5)) -ge "$1" ] && { printf '%s' "$p"; return 0; }; done; return 1; }
+# start probing. $1 why, $2 preferred probe (optional), $3 since (proof must come from a clone opened after this; 0 = any)
+kw_enter_probe(){ local why="$1" P="${2:-}" since="${3:-$(date +%s)}" p old
+  if [ -z "$P" ]; then for p in $UNIT; do kw_alive "$p" && ! healthy "$p" && { P=$p; break; }; done   # already open, not in game
+    old=$(kw_get probe); [ -n "$P" ] || { [[ " $UNIT " == *" $old "* ]] && P=$old; }
+    [ -n "$P" ] || P=${UNIT%% *}; fi
+  kw_set phase=probe probe="$P" since="$since" pstart="$(date +%s)" opened=0 restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0
+  rm -f "$KWL" 2>/dev/null
+  kwlog "probe ${P##*.}: $why"
+  say "Delta key check: ${P##*.} goes first, the other Delta clones wait until it is in game ($why)."; }
+# open the probe into the game (background: a rejoin takes ~30 s)
+kw_open(){ local p="$1" u; busy_mark "$p"; rm -f "$HOLDD/$p" "$BASE/.dgkpause/$p" 2>/dev/null; off_clear "$p"; u=$(want_url "$p")
+  if [ -n "$u" ]; then rejoin_one "$p" "$u"; else open_one "$p"; fi; }
+# read the screen: key (Delta's Get key screen) / joining / lobby (Roblox home) / other
+kw_classify(){ printf '%s' "$1" | awk -F'\t' '
+  NF>=12 && $12!="" { t=tolower($12); gsub(/[^a-z]/,"",t); if(t=="") next; n++; w[n]=t; x[n]=$7; y[n]=$8+$10/2 }
+  END{ key=0; j=0; l=0
+    for(i=1;i<=n;i++){ t=w[i]
+      if(t=="getkey") key=1
+      if(t=="get") for(k=1;k<=n;k++) if(w[k]=="key" && x[k]>x[i] && x[k]-x[i]<400 && y[k]-y[i]<40 && y[i]-y[k]<40) key=1
+      if(t ~ /^(joining|teleporting|connecting|loading)$/) j=1
+      if(t ~ /^(home|charts|discover|avatar|communities|marketplace|friends|party|search|recommended|favorites|continue)$/) l++ }
+    if(key) print "key"; else if(j) print "joining"; else if(l>=3) print "lobby"; else print "other" }'; }
+focus_other(){ root "dumpsys window 2>/dev/null | grep -m1 mCurrentFocus" 2>/dev/null | grep -qiE 'com\.termux|launcher'; }
+# one look at the screen (background; OCR is slow on a loaded phone). Writes "<time> <verdict> <words>" to $KWL.
+kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
+  t=$(command -v tesseract 2>/dev/null); [ -n "$t" ] || { printf '%s noocr\n' "$(date +%s)" > "$KWL"; return 0; }
+  # only when Termux or the Home screen is on top is the probe brought up; a clone on top is never re-launched
+  # (re-launching a clone that is on top drags it to its Roblox lobby)
+  [ "$(fg_clone)" != "$P" ] && focus_other && { root "monkey -p '$P' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; }
+  me=$(id -u); rm -f "$shot" 2>/dev/null
+  root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
+  tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); rm -f "$shot" 2>/dev/null
+  v=$(kw_classify "$tsv"); words=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-160)
+  printf '%s %s %s\n' "$(date +%s)" "${v:-other}" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"; }
+kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
+  ( kw_look "$1" ) >/dev/null 2>&1 & echo $! > "$KWL.pid"; }
+# key pushed (write_key, in the worker): the probe comes back first and re-checks the NEW key; the rest stay held
+kw_keypushed(){ local P now; now=$(date +%s); [ ${#EXE[@]} -gt 0 ] || exec_map; UNIT=$(kw_unit); [ -n "$UNIT" ] || return 0
+  P=$(kw_get probe); [[ " $UNIT " == *" $P "* ]] || P=${UNIT%% *}
+  rm -f "$BASE/.dgkpause/$P" "$HOLDD/$P" 2>/dev/null; off_clear "$P"
+  kw_set phase=probe probe="$P" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0
+  kwlog "key pushed -> ${P##*.} re-checks the new key first"; printf '%s' "$P"; }
+kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=''; now=$(date +%s)
   [ ${#APPS[@]} -gt 0 ] || return 0
-  [ ${#EXE[@]} -gt 0 ] || exec_map   # executor of each clone (Delta / shared Delta / Arceus X)
-  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) [ -f "$BASE/.dgkpause/$p" ] && parked=1; healthy "$p" && anyhealthy=1;; esac; done
-  # Rule B: a link we posted 25 min ago with no key back is probably expired. Un-park that clone so it opens again and
-  # fetches a FRESH link (the server then marks the old Discord message stale and the bot replaces it). Only one at a time.
-  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) ;; *) continue;; esac
-    [ -f "$BASE/.dgkpause/$p" ] || continue
-    [ -n "${DGK_SENT[$p]:-}" ] && [ $(( now - ${DGK_SENT[$p]} )) -ge 1500 ] || continue
-    dgk_busy && break
-    DGK_SENT[$p]=$now; rm -f "$BASE/.dgkpause/$p" 2>/dev/null; off_clear "$p"
-    dgk "link for ${p##*.} unanswered 25m — re-opening it to fetch a fresh one"; break
-  done
-  # A Delta clone in game right now PROVES the current key works. We remember that for 20 min; a Start-restart or a new
-  # key push clears it, which forces the next Start to open ONE test clone and wait for its heartbeat before the rest.
-  if [ -n "$anyhealthy" ]; then : > "$PROVEN"; rm -f "$KEYTEST" 2>/dev/null; proven=1
-  elif [ -f "$PROVEN" ] && [ $(( now - $(stat -c %Y "$PROVEN" 2>/dev/null || echo 0) )) -lt 1200 ]; then proven=1; fi
-  # Safety: never hold a test open for more than 3 min. If it never proved, stop gating and let every clone run — a bad
-  # key then just rejects normally and Get-key kicks in, so the farm is never left half-down over the test logic.
-  [ -z "$proven" ] && [ -f "$KEYTEST" ] && [ $(( now - $(stat -c %Y "$KEYTEST" 2>/dev/null || echo 0) )) -ge 180 ] && { proven=1; rm -f "$KEYTEST" 2>/dev/null; }
-  for p in "${APPS[@]}"; do
-    case "${EXE[$p]:-}" in delta|sdelta) ;; *) rm -f "$HOLDD/$p" 2>/dev/null; continue;; esac
-    if ! delta_key_ok "$p"; then
-      # no key file at all: one probe opens to fetch a link; the rest wait
-      if [ -z "$probe" ] && [ -z "$parked" ]; then probe=$p; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
-      held+="${p##*.} "; [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; root "am force-stop '$p'" >/dev/null 2>&1; n=$((n+1)); }
-      continue
-    fi
-    # has a key file but the key is NOT proven yet: open ONE test clone, hold the rest until its heartbeat proves it.
-    # Only HOLD a clone that is not already open — never close a running clone to test another (a menu Start opens them
-    # all at once; whichever heartbeats first proves the key). This gates cold starts without thrashing a live farm.
-    if [ -z "$proven" ]; then
-      if [ -z "$testc" ]; then testc=$p; [ -f "$KEYTEST" ] || : > "$KEYTEST"; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
-      if root "pidof '$p'" >/dev/null 2>&1; then rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
-      held+="${p##*.} "; [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; n=$((n+1)); }
-      continue
-    fi
-    rm -f "$HOLDD/$p" 2>/dev/null   # proven: run normally
-  done
-  # one line when the held set changes: why they are closed (no key, or waiting on the test clone)
-  local why="$held"
-  if [ -n "$held" ] && [ "$HOLD_SAID" != "$why" ]; then HOLD_SAID=$why
-    if [ -n "$probe" ]; then say "No Delta key yet: kept closed ${held% }. ${probe##*.} opens alone to fetch a key link."
-    else say "Checking the Delta key on ${testc##*.} first; ${held% } wait until it is in game."; fi
+  [ ${#EXE[@]} -gt 0 ] || exec_map
+  UNIT=$(kw_unit); mkdir -p "$HOLDD" "$BASE/.dgkpause" 2>/dev/null
+  [ -n "$UNIT" ] || { rm -f "$HOLDD"/* 2>/dev/null; return 0; }
+  ph=$(kw_get phase); P=$(kw_get probe); since=$(kw_get since); [[ "$since" =~ ^[0-9]+$ ]] || since=0
+  [[ " $UNIT " == *" $P "* ]] || P=''
+  # no state yet (first run): a Delta clone already in game proves the key; otherwise check it with one clone.
+  # since=0 here — nothing about the key changed, so a clone that was already joining may prove it.
+  if [ -z "$ph" ] || { [ "$ph" != ok ] && [ -z "$P" ]; }; then
+    if q=$(kw_confirmed 0); then kw_set phase=ok; kw_holds; kwlog "start: ${q##*.} is in game -> key confirmed"; return 0; fi
+    kw_enter_probe "no Delta clone in game yet" "" 0; ph=probe; P=$(kw_get probe); since=0
   fi
-  [ -n "$held" ] || HOLD_SAID=''
-  # the probe is open with no key: Delta shows its key screen — tap Get key and send the link (same 4-min throttle)
-  if [ -n "$probe" ] && [ ! -f "$OFFD/$probe" ] && root "pidof '$probe'" >/dev/null 2>&1 && [ $(( now - ${DGK_AT[$probe]:-0} )) -ge 240 ] && ! dgk_busy; then
-    DGK_AT[$probe]=$now; say "No Delta key on ${probe##*.} — grabbing a Get-key link."
-    ( delta_getkey "$probe" wait >/dev/null 2>&1 ) &
-  fi; }
+  # a parked clone (Get-key sent its link) = we are waiting for the key
+  for p in $UNIT; do [ -f "$BASE/.dgkpause/$p" ] || continue
+    if [ "$ph" != wait ] || [ "$P" != "$p" ]; then kw_set phase=wait probe="$p" sent="$now"; ph=wait; P=$p
+      kwlog "link sent for ${p##*.} -> waiting for the key"; fi
+    break; done
+  case "$ph" in
+  ok)
+    kw_holds
+    for p in $UNIT; do kw_alive "$p" && { any=1; break; }; done
+    if [ -z "$any" ]; then start_busy || kw_enter_probe "every Delta clone is closed; the next start checks the key first" "" "$now"; return 0; fi
+    for p in $UNIT; do [ "${EXE[$p]}" = sdelta ] && { sd=$p; break; }; done
+    for p in $UNIT; do kw_alive "$p" || continue; healthy "$p" && continue
+      ps=$(hfield "$p" 4); [[ "$ps" =~ ^[0-9]+$ ]] || ps=$now
+      if [ -n "$sd" ] && [ "${EXE[$p]}" = sdelta ] && ! delta_key_ok "$sd"; then kw_enter_probe "the shared Delta key file is gone" "$p" "$now"; return 0; fi
+      if [ "${EXE[$p]}" = delta ] && ! delta_key_ok "$p"; then kw_enter_probe "no Delta key file" "$p" "$now"; return 0; fi
+      if key_old && [ $((now - ps)) -ge 180 ]; then kw_enter_probe "key is over 24h old and ${p##*.} cannot get in game" "$p" "$now"; return 0; fi
+    done; return 0;;
+  wait)
+    for p in $UNIT; do kw_alive "$p" && healthy "$p" && continue; hold+="$p "; done; kw_holds $hold   # clones in game keep farming
+    if [ ! -f "$BASE/.dgkpause/$P" ]; then kw_enter_probe "the parked clone was released" "$P" "$now"; return 0; fi
+    o=$(kw_get sent); [[ "$o" =~ ^[0-9]+$ ]] || o=$now
+    if [ $((now - o)) -ge 1500 ]; then rm -f "$BASE/.dgkpause/$P" 2>/dev/null; off_clear "$P"
+      kw_enter_probe "no key came back in 25 min; fetching a fresh link" "$P" "$now"; fi
+    return 0;;
+  esac
+  # ---- probe ----
+  for p in $UNIT; do [ "$p" = "$P" ] && continue; [ "$(kw_num strict)" -lt "$now" ] && kw_alive "$p" && healthy "$p" && continue; hold+="$p "; done
+  kw_holds $hold
+  if q=$(kw_confirmed "$since"); then kw_set phase=ok; kw_holds; rm -f "$KWL" 2>/dev/null
+    kwlog "confirmed: ${q##*.} is in game"; say "Delta key works (${q##*.} is in game) — the other Delta clones open one by one."; return 0; fi
+  [ "$(mon_on)" = true ] || return 0           # not started: keep the holds for the next Start, open nothing
+  busy_mark "$P"                               # the monitor leaves the probe to us
+  dgk_busy && return 0                         # a Get-key run is working the screen
+  if ! kw_alive "$P"; then o=$(kw_get opened); [[ "$o" =~ ^[0-9]+$ ]] || o=0
+    if [ $((now - o)) -ge 75 ]; then kw_set opened="$now" gk=0; kwlog "${P##*.} is closed -> opening it into the game"
+      ( kw_open "$P" ) >/dev/null 2>&1 & fi
+    return 0; fi
+  # age = how long THIS launch has been the probe (a clone already running when it became the probe starts at 0)
+  ps=$(hfield "$P" 4); [[ "$ps" =~ ^[0-9]+$ ]] || ps=$now; o=$(kw_num pstart); [ "$o" -gt "$ps" ] && age=$((now - o)) || age=$((now - ps))
+  [ "$(kw_get nudgeps)" = "$ps" ] || kw_set nudgeps="$ps" nudges=0
+  if [ -f "$KWL" ]; then read -r vt v rest < "$KWL"
+    if [[ "$vt" =~ ^[0-9]+$ ]] && [ "$vt" -gt "$(kw_num lookseen)" ]; then kw_set lookseen="$vt"
+      gk=$(kw_num gk)
+      if [ "$v" = key ]; then gk=$((gk+1)); else gk=0; fi; kw_set gk="$gk"
+      if [ "$gk" -ge 2 ]; then kw_set gk=0; DGK_AT[$P]=$now
+        kwlog "Delta key screen on ${P##*.} (read twice) -> Get-key"; say "No working Delta key on ${P##*.} — grabbing a Get-key link."
+        ( delta_getkey "$P" >/dev/null 2>&1 ) & return 0; fi
+      if [ "$v" = lobby ] && [ $age -ge 45 ] && [ "$(kw_num nudges)" -lt 2 ] && [ $((now - $(kw_num nudgeat))) -ge 60 ]; then
+        u=$(want_url "$P")
+        if [ -n "$u" ]; then kw_set nudges=$(( $(kw_num nudges) + 1 )) nudgeat="$now"; busy_mark "$P"
+          root "am start -a android.intent.action.VIEW -d '$u' -p '$P'" >/dev/null 2>&1; kwlog "${P##*.} is on the Roblox home screen -> sent into the game"
+        else kwlog "${P##*.} is on the Roblox home screen and no game link is set"; fi
+      fi
+    fi
+  fi
+  if [ $age -ge 300 ]; then R=$(kw_get restarts); [[ "$R" =~ ^[0-9]+$ ]] || R=0
+    if [ "$R" -lt 1 ] || [ $age -ge 600 ]; then
+      kw_set restarts=$((R+1)) opened="$now" gk=0; kwlog "${P##*.}: $((age/60)) min with no heartbeat and no key screen -> reopening it (try $((R+1)))"
+      ( kw_open "$P" ) >/dev/null 2>&1 & return 0; fi
+    o=$(kw_get mailed); [[ "$o" =~ ^[0-9]+$ ]] || o=0
+    if [ $((now - o)) -ge 3600 ]; then kw_set mailed="$now"; read -r vt v rest < "$KWL" 2>/dev/null
+      api POST /api/device/getkey-fail "$(jq -nc --arg pkg "$P" --argjson tries "$((R+1))" --arg ocr "${rest:-}" '{pkg:$pkg,tries:$tries,ocr:$ocr,why:"noscreen"}')" >/dev/null 2>&1
+      kwlog "mailed the owner: ${P##*.} reached neither the game nor the key screen"; fi
+  fi
+  [ $age -ge 20 ] && kw_look_bg "$P"
+  return 0; }
 key_heal(){ local p list='' miss key kc now; now=$(date +%s)
   for p in "${APPS[@]}"; do [ -s "$BASE/.keyput/$p" ] && list+="$p "; done; [ -n "$list" ] || return 0
   miss=$(root "for p in $list; do d='$EXT_ROOT'/\$p/files/gloop/external/Internals; [ -d \"\$d\" ] || continue; [ -f \"\$d/Cache/license\" ] || [ -f \"\$d/cache/license\" ] || echo \$p; done" 2>/dev/null)
@@ -834,13 +935,12 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   ktrace "  keyfile kt=$kt exists=$([ -f "$kt" ] && echo yes || echo no) size=$(wc -c < "$kt" 2>/dev/null) | root sees: $(root "wc -c < '$kt'" 2>&1 | head -1)"
   rm -f "$kt"; root sync >/dev/null 2>&1
   # Remember WHEN this key went on, and force a re-test: the new key is unproven until a clone heartbeats in game with it.
-  [ $ok -gt 0 ] && { date +%s > "$BASE/.keypushed" 2>/dev/null; rm -f "$BASE/.keyproven" "$BASE/.keytest" 2>/dev/null; }
+  local kwp=''; [ $ok -gt 0 ] && { date +%s > "$BASE/.keypushed" 2>/dev/null; kwp=$(kw_keypushed); }
   DELAY=$(clone_delay)
-  # Resume: clones that were running when the key was pushed, PLUS any Delta clone that Get-key parked in standby — this
-  # push is exactly the signal they were waiting for. Clear their standby mark and bring them back (rejoin if we have a link).
+  # Resume: clones that were running when the key was pushed, plus the key-check probe (parked while its link waited).
+  # The other Delta clones stay held: they open only after the probe is in game on the NEW key (the key watcher).
   local -a resume=(); for p in "${was[@]}"; do resume+=("$p"); done
-  for p in "${targets[@]}"; do [ -f "$BASE/.dgkpause/$p" ] || [ -f "$HOLDD/$p" ] || continue
-    rm -f "$HOLDD/$p" 2>/dev/null; off_clear "$p"; printf '%s\n' "${resume[@]:-}" | grep -qxF "$p" || resume+=("$p"); done
+  [ -n "$kwp" ] && { printf '%s\n' "${resume[@]:-}" | grep -qxF "$kwp" || resume+=("$kwp"); }
   for p in "${resume[@]}"; do local u2; u2=$(want_url "$p"); if [ -n "$u2" ]; then rejoin_one "$p" "$u2"; else open_one "$p"; fi; [ "$p" = "${resume[-1]:-}" ] || sleep "$DELAY"; done
   scan_key
   ktrace "result ok=$ok bad=$bad restarted=${#was[@]}"
@@ -857,14 +957,24 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
-               load_apps; exec_map; hold_sync   # Delta clones with no key stay closed (one opens to fetch the key link)
+               load_apps; exec_map
+               # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
+               # the key is re-checked with one clone. For 2 min every other Delta clone is held even if it was in game a
+               # moment ago (it is about to be closed). A link already waiting for its key is left alone.
+               UNIT=$(kw_unit)
+               if [ -n "$UNIT" ] && [ "$(kw_get phase)" != wait ] && { [ "$(mon_on)" != true ] || [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; }; then
+                 kw_enter_probe "Start" "" "$(date +%s)"; kw_set strict=$(( $(date +%s) + 120 )); fi
+               kw_tick   # key watcher: with the Delta key not confirmed only the probe opens, the rest are held
+               # everything held = a Get-key link is waiting for its key: keep the monitor on so the key push can reopen them
+               local nh=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] || nh=$((nh+1)); done
+               if [ "$nh" = 0 ]; then [ "$(mon_on)" = true ] || timeout 30 bash "$TOOL" --resume-quiet </dev/null >/dev/null 2>&1
+                 echo "waiting for the Delta key (a Get-key link is out) — the clones open by themselves when it arrives"; return 0; fi
                # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
                # the monitor already looks after clones started one by one (▶ on a clone): open the clones that are not
                # running yet, one after another like the Termux Start, and leave the running ones alone (a restart closes them first)
                if [ "$(mon_on)" = true ]; then
                  local t0; rm -f "$BASE/.start.cut" "$BASE/.start.n"
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # off marks first, so the monitor does not rejoin them
-                   rm -f "$BASE/.keyproven" "$BASE/.keytest" 2>/dev/null   # a restart re-tests the key with one clone first
                    for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2
                  fi
                  t0=$(date +%s); sleep 1
@@ -1106,16 +1216,14 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
   : > "$DGK_LOCK"; busy_mark "$pkg"   # per-phone Get-key lock + tell the monitor not to rejoin-count this clone while we work it
   exec_map
-  # Other Delta clones: a HEALTHY one (heartbeat still in game/idle) keeps farming — we never close it, even if its
-  # shared license file was just deleted; Delta hasn't rejected it yet. Only clones that are NOT healthy (stuck on the
-  # key screen) are parked, so none rejoin-loop or race us for a new key. The target comes to the front and covers the
-  # healthy ones while we OCR; we bring them back to their grid afterwards. .dgkpause marks parked clones for write_key.
+  # Other Delta clones are never closed or parked here (the key watcher holds the ones that must wait). HEALTHY ones
+  # (in game) keep farming; the target comes to the front and covers them while we OCR, so we bring them back after.
+  # .dgkpause marks ONLY the worked clone, and only once its link was really sent (= waiting for the key).
   mkdir -p "$BASE/.dgkpause" 2>/dev/null
   local dp; local -a KEEP=()
   for dp in "${APPS[@]}"; do case "${EXE[$dp]:-}" in delta|sdelta) ;; *) continue;; esac
     [ "$dp" = "$pkg" ] && continue
-    if healthy "$dp"; then KEEP+=("$dp"); dgk "keep ${dp##*.} running (healthy, still in game)"; continue; fi
-    off_mark "$dp"; : > "$BASE/.dgkpause/$dp"; root "am force-stop '$dp'" >/dev/null 2>&1
+    healthy "$dp" && { KEEP+=("$dp"); dgk "keep ${dp##*.} running (healthy, still in game)"; }
   done
   # Bring the target to the front ONLY if something else is on top. A clone that is joining the game or already
   # showing Delta's overlay is on top already — re-launching it opens its Roblox HOME activity and drags it to the
@@ -1966,6 +2074,11 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   echo; echo "===== QUICK SIGN-IN (last run) ====="
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
+  echo; echo "===== DELTA KEY WATCHER (state + last 40 events) ====="
+  if [ -f "$BASE/.kw" ]; then sed 's/^/  /' "$BASE/.kw" 2>/dev/null; else echo "  (no state yet)"; fi
+  [ -f "$BASE/.kw.look" ] && echo "  last look: $(cut -c1-220 "$BASE/.kw.look" 2>/dev/null)"
+  echo "  held: $(ls "${C616_CFG%/*}/hold" 2>/dev/null | tr '\n' ' ')  parked: $(ls "$BASE/.dgkpause" 2>/dev/null | tr '\n' ' ')"
+  [ -f "$BASE/.kwlog" ] && tail -40 "$BASE/.kwlog" 2>/dev/null
   echo; echo "===== DELTA GET-KEY (last run) ====="
   if [ -f "$BASE/.deltalast" ]; then cat "$BASE/.deltalast" 2>/dev/null; else echo "  (no Get-key run yet)"; fi
   echo; echo "===== DELTA GET-KEY OCR PROBE (what OCR reads off the foreground right now) ====="
@@ -2166,10 +2279,12 @@ ensure_tesseract(){
 # ---------- main loop ----------
 loop(){
   say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
-  # Fresh start (incl. after an update): drop any Get-key standby/test markers. A real "waiting for a key" is re-derived
-  # from the live state within seconds; this clears any stale park left by an earlier failed Get-key so the farm can open.
-  rm -rf "$BASE/.dgkpause" "$BASE/.keytest" "$BASE/.keyproven" 2>/dev/null; mkdir -p "$BASE/.dgkpause" 2>/dev/null
-  rm -f "${C616_CFG%/*}/hold"/* 2>/dev/null
+  # One time (from v0.2.7 and older): the old Get-key park also stopped OTHER clones (off + .dgkpause) and never let them
+  # go — that left whole phones on standby. Release those, drop the old test markers; the key watcher (.kw) takes over.
+  if [ ! -f "$BASE/.kw.v1" ]; then local mp
+    for mp in "$BASE/.dgkpause"/*; do [ -f "$mp" ] && off_clear "${mp##*/}"; done
+    rm -rf "$BASE/.dgkpause" "$BASE/.keytest" "$BASE/.keyproven" "$BASE/.kw" 2>/dev/null; rm -f "${C616_CFG%/*}/hold"/* 2>/dev/null
+    mkdir -p "$BASE/.dgkpause" 2>/dev/null; : > "$BASE/.kw.v1"; fi
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
   local FIFO="$BASE/cmd.fifo"; rm -f "$FIFO"; mkfifo -m 600 "$FIFO"
   worker < "$FIFO" & WORKER=$!
@@ -2214,7 +2329,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
-    if [ $((tick % 2)) = 0 ]; then key_heal; hold_sync; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
+    if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
