@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-11"
-AGENT_LABEL="v0.2.11"
+AGENT_VERSION="2026.12.08-12"
+AGENT_LABEL="v0.2.12"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1327,29 +1327,37 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # 1) the longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap
   # 2) Chrome's History DB — the full, untruncated, correct-subdomain URL. Copied out (+wal/+shm); only a row visited
   #    AFTER this tap (Chrome time = (unix+11644473600)*1e6), so an old/expired link is never returned.
-  # 0) the clipboard: Delta puts the full link there on the tap. If we can read it, Chrome is closed at once.
-  local ci last; last=$(cat "$BASE/.dgk.lastlink" 2>/dev/null)
+  # The full Get-key link is LONG (~500 chars). Shorter forms of it show up too (a ~136-char /a?d= form in logcat, a
+  # redirect row in Chrome History), and a short form taken first is what went out instead of the full link. So every
+  # source is read and the LONGEST link wins: the clipboard (Delta copies the link there on the tap), logcat, and every
+  # Chrome History row visited after the tap (Chrome time = (unix+11644473600)*1e6, so an old link is never returned).
+  # A link of 300+ chars is the full one: we stop as soon as we have it; a short one gets ~8 s for the long one to appear.
+  local best='' src='' ci last c_clip=0 c_log=0 c_hist=0 firstT=0; last=$(cat "$BASE/.dgk.lastlink" 2>/dev/null)
   if [ -n "$xy" ]; then for ci in 1 2 3 4 5; do sleep 0.6; cand=$(clip_get)
-      has_token "$cand" && [ "$cand" != "$last" ] && { url="$cand"; break; }; done
-    if has_token "$url"; then dgk "full link from the clipboard (check $ci) — closing the browser now"
-      for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
-    else dgk "clipboard: no new link (Android may not let DENG read it) — reading it from Chrome instead"; fi
-  fi
+      if has_token "$cand" && [ "$cand" != "$last" ]; then c_clip=${#cand}; best=$cand; src=clipboard; break; fi; done
+    [ "$c_clip" -gt 0 ] || dgk "clipboard: no new link (Android may not let DENG read it)"; fi
   local ctmin=$(( (tapT - 5 + 11644473600) * 1000000 )) try
-  has_token "$url" || for try in $(seq 1 20); do sleep 1.5
+  if [ ${#best} -lt 300 ]; then for try in $(seq 1 20); do sleep 1.5
     cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
-    has_token "$cand" && { url="$cand"; dgk "link from logcat after ${try} checks"; break; }
-    [ -n "$SQL3" ] || continue
-    for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
-      pkg_b=${bp%%|*}; rel=${bp##*|}
-      root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
-      [ -s "$hdb" ] || continue
-      cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' AND last_visit_time > $ctmin ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
-      rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
-      has_token "$cand" && { url="$cand"; dgk "fresh link from Chrome History (${pkg_b##*.}) after ${try} checks"; break; }
-    done
-    has_token "$url" && break
-  done
+    if has_token "$cand"; then [ ${#cand} -gt $c_log ] && c_log=${#cand}; [ ${#cand} -gt ${#best} ] && { best=$cand; src=logcat; }; fi
+    if [ -n "$SQL3" ]; then
+      for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
+        pkg_b=${bp%%|*}; rel=${bp##*|}
+        root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
+        [ -s "$hdb" ] || continue
+        cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/%' AND last_visit_time > $ctmin ORDER BY length(url) DESC LIMIT 1;" 2>/dev/null)
+        rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
+        if has_token "$cand"; then [ ${#cand} -gt $c_hist ] && c_hist=${#cand}; [ ${#cand} -gt ${#best} ] && { best=$cand; src="Chrome History (${pkg_b##*.})"; }; fi
+      done
+    fi
+    [ ${#best} -ge 300 ] && break                                     # the full link: done
+    if [ -n "$best" ]; then [ "$firstT" = 0 ] && firstT=$try; [ $((try - firstT)) -ge 5 ] && break; fi   # short one only: ~8 s more, then take it
+  done; fi
+  url=$best
+  [ -n "$url" ] && dgk "link sources (chars): clipboard=$c_clip logcat=$c_log history=$c_hist -> took the longest, from $src"
+  if [ "$src" = clipboard ] && [ ${#url} -ge 300 ]; then
+    for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
+    dgk "full link from the clipboard — browser closed at once"; fi
   # 3) last resort: Chrome's on-screen address bar (clipped; may drop the subdomain, so normalise the host)
   if ! has_token "$url"; then
     durl=$(ui_dump | grep -oE "([A-Za-z0-9-]+\.)*platorelay\.com[A-Za-z0-9?=&._~%/-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
