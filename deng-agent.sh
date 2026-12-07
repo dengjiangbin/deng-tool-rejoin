@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-3"
-AGENT_LABEL="v0.1.1"
+AGENT_VERSION="2026.12.07-4"
+AGENT_LABEL="v0.1.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1007,19 +1007,35 @@ ui_tap_xy(){ local xml="$1" pat="$2" b
   [ -n "$b" ] || return 1
   local n; n=$(printf '%s' "$b" | grep -oE '[0-9]+' | tr '\n' ' '); set -- $n
   [ $# -ge 4 ] || return 1; printf '%s %s' $(( ($1+$3)/2 )) $(( ($2+$4)/2 )); }
+# From OCR tsv (cols: 7=left 8=top 9=width 10=height 12=text), find the "Get key" button and print its tap centre.
+# Prefer "get"+"key" adjacent on one row (tap the midpoint); else tap a lone "get". Never a lone "key" — that word
+# also appears in "Enter key" and "complete the key system", which are NOT the button.
+ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
+  NF>=12 { t=tolower($12); gsub(/[^a-z]/,"",t); cx=$7+$9/2; cy=$8+$10/2;
+    if(t=="get"){gx=cx; gy=cy; gf=1; next}
+    if(t=="key" && gf && (cy-gy)<40 && (gy-cy)<40 && cx>gx){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit} }
+  END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
   exec_map
   # bring the clone to the front so its Delta overlay is on top and tappable
   root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3
-  local xml; xml=$(ui_dump)
-  # is the Delta key screen actually up? (welcome back / get key / key system)
-  local onkey=0; printf '%s' "$xml" | grep -qiE 'get ?key|welcome back|key system|complete the key' && onkey=1
-  dgk "key screen: $([ "$onkey" = 1 ] && echo yes || echo 'NOT detected')"
+  # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
+  # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
+  local t; t=$(command -v tesseract 2>/dev/null)
+  if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" 2>/dev/null; return 1; fi
+  local me shot="$BASE/.dgk.png" tsv sz xy; me=$(id -u); rm -f "$shot" 2>/dev/null
+  root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
+  sz=$(wc -c < "$shot" 2>/dev/null); dgk "screencap ${sz:-0}B"
+  tsv=$("$t" "$shot" stdout --psm 11 2>/dev/null)
+  dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
+  xy=$(ocr_tap_getkey "$tsv")
   root "logcat -c" >/dev/null 2>&1   # clear, so the link we read is the fresh one this tap opens
-  local xy; xy=$(ui_tap_xy "$xml" 'get ?key')
   if [ -n "$xy" ]; then root "input tap $xy" >/dev/null 2>&1; dgk "tapped Get key @ ${xy// /,}"
-  else dgk "Get key button not found in overlay (see dump)"; dgk "seen: $(printf '%s' "$xml" | sed 's/>/>\n/g' | grep -oiE 'text="[^"]{1,40}"|content-desc="[^"]{1,40}"' | grep -vE '="" *$' | tr '\n' ' ' | cut -c1-400)"; fi
+  else
+    local osd; osd=$("$t" "$shot" stdout --psm 0 2>/dev/null | tr '\n' ' ' | grep -oE 'Orientation in degrees: [0-9]+|Rotate: [0-9]+' | tr '\n' ' ')
+    dgk "Get key NOT found by OCR (orientation: ${osd:-n/a}). If the words above look scrambled the overlay is rotated and OCR must rotate first."
+  fi
   # the ad link is handed to the browser as a VIEW intent — read it from logcat (full URL, no OCR)
   local url='' i
   for i in $(seq 1 12); do sleep 1
@@ -1039,7 +1055,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     echo "delta getkey ${pkg##*.}: link sent to Key Panel"
   else
     say "Couldn't read a new Delta Get-key link for ${pkg##*.} (see diagnostic)."
-    echo "delta getkey ${pkg##*.}: no link (keyScreen=$onkey, button=$([ -n "$xy" ] && echo found || echo missing))"
+    echo "delta getkey ${pkg##*.}: no link (button=$([ -n "$xy" ] && echo tapped || echo 'not found by OCR'))"
   fi
   rm -f "$DGK_LOG.last" 2>/dev/null; return 0; }
 # --- Delta reject WATCHER (the real trigger) ---
@@ -1787,14 +1803,17 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== DELTA GET-KEY (last run) ====="
   if [ -f "$BASE/.deltalast" ]; then cat "$BASE/.deltalast" 2>/dev/null; else echo "  (no Get-key run yet)"; fi
-  echo; echo "===== DELTA WATCH (trace: why it did/didn't fire) ====="
-  if [ -f "$DW_LOG" ]; then tail -n 24 "$DW_LOG" 2>/dev/null; else echo "  (watcher has not ticked yet)"; fi
-  echo; echo "===== DELTA WATCH LIVE PROBE (can uiautomator read the foreground right now?) ====="
-  { local _p _xml _sz _h; _p=$(fg_clone); _xml=$(ui_dump); _sz=${#_xml}; _h=$(delta_hits "$_xml")
+  echo; echo "===== DELTA GET-KEY OCR PROBE (what OCR reads off the foreground right now) ====="
+  { local _p _me _t _shot="$BASE/.dgk.probe.png" _tsv _sz _xy; _p=$(fg_clone); _me=$(id -u); _t=$(command -v tesseract 2>/dev/null)
     echo "  foreground clone : ${_p:-<none / not a com.moons clone on top>}"
-    echo "  ui_dump bytes    : $_sz $([ "$_sz" -lt 400 ] && echo '(near-empty -> uiautomator likely CANNOT read this screen; it is a GL/canvas surface)')"
-    echo "  delta markers    : $_h (need >=2 to fire)"
-    echo "  readable strings : $(ui_texts "$_xml" | tr '\n' '|' | cut -c1-500)"
+    if [ -z "$_t" ] || ! "$_t" --version >/dev/null 2>&1; then echo "  OCR              : tesseract NOT usable (run Quick Sign-in once to heal it)"; else
+      rm -f "$_shot" 2>/dev/null; root "screencap -p > '$_shot' 2>/dev/null; chown $_me:$_me '$_shot' 2>/dev/null; chmod 600 '$_shot' 2>/dev/null" 2>/dev/null
+      _sz=$(wc -c < "$_shot" 2>/dev/null); _tsv=$("$_t" "$_shot" stdout --psm 11 2>/dev/null); _xy=$(ocr_tap_getkey "$_tsv")
+      echo "  screencap bytes  : ${_sz:-0}"
+      echo "  Get key found    : $([ -n "$_xy" ] && echo "YES @ ${_xy// /,}" || echo 'no')"
+      echo "  OCR words        : $(printf '%s' "$_tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-500)"
+      rm -f "$_shot" 2>/dev/null
+    fi
   } 2>/dev/null
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
@@ -2026,8 +2045,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
-    if [ $((tick % 6)) = 2 ]; then key_heal; fi       # Delta threw a pushed key away: put it back
-    if [ $((tick % 6)) = 4 ]; then delta_watch; fi     # Delta's "redo the key" overlay is the real reject signal
+    if [ $((tick % 6)) = 2 ]; then key_heal; fi       # Delta threw a pushed key away: put it back; repeated = fetch a new Get-key link
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
