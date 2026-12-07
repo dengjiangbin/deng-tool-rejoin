@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-5"
-AGENT_LABEL="v0.1.3"
+AGENT_VERSION="2026.12.07-6"
+AGENT_LABEL="v0.1.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1012,6 +1012,7 @@ ui_tap_xy(){ local xml="$1" pat="$2" b
 # also appears in "Enter key" and "complete the key system", which are NOT the button.
 ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
   NF>=12 { t=tolower($12); gsub(/[^a-z]/,"",t); cx=$7+$9/2; cy=$8+$10/2;
+    if(t=="getkey"){printf "%d %d\n",cx,cy; exit}            # OCR usually merges "Get key" into one token
     if(t=="get"){gx=cx; gy=cy; gf=1; next}
     if(t=="key" && gf && (cy-gy)<40 && (gy-cy)<40 && cx>gx){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit} }
   END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
