@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-12"
-AGENT_LABEL="v0.2.12"
+AGENT_VERSION="2026.12.08-13"
+AGENT_LABEL="v0.2.13"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -804,6 +804,12 @@ kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
   printf '%s %s %s\n' "$(date +%s)" "${v:-other}" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"; }
 kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
   ( kw_look "$1" ) >/dev/null 2>&1 & echo $! > "$KWL.pid"; }
+# Stop (worker): the run is over. Every park is released (a pending link no longer holds anything), no full-screen
+# request is left, and the key is unconfirmed again, so the next Start re-checks it with one clone (a fresh link if needed).
+kw_stopped(){ local p now; now=$(date +%s); [ ${#EXE[@]} -gt 0 ] || exec_map; UNIT=$(kw_unit); [ -n "$UNIT" ] || return 0
+  for p in $UNIT; do rm -f "$BASE/.dgkpause/$p" 2>/dev/null; done; rm -rf "$FULLD" "$KWL" 2>/dev/null
+  kw_set phase=probe since="$now" pstart="$now" opened=0 restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0 strict=0
+  kwlog "Stop: run ended, every clone on standby; the next Start checks the Delta key first"; }
 # key pushed (write_key, in the worker): the probe comes back first and re-checks the NEW key; the rest stay held
 kw_keypushed(){ local P now; now=$(date +%s); [ ${#EXE[@]} -gt 0 ] || exec_map; UNIT=$(kw_unit); [ -n "$UNIT" ] || return 0
   P=$(kw_get probe); [[ " $UNIT " == *" $P "* ]] || P=${UNIT%% *}
@@ -974,7 +980,7 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   # Resume: clones that were running when the key was pushed, plus the key-check probe (parked while its link waited).
   # The other Delta clones stay held: they open only after the probe is in game on the NEW key (the key watcher).
   local -a resume=(); for p in "${was[@]}"; do resume+=("$p"); done
-  [ -n "$kwp" ] && { printf '%s\n' "${resume[@]:-}" | grep -qxF "$kwp" || resume+=("$kwp"); }
+  [ -n "$kwp" ] && [ "$(mon_on)" = true ] && { printf '%s\n' "${resume[@]:-}" | grep -qxF "$kwp" || resume+=("$kwp"); }
   for p in "${resume[@]}"; do local u2; u2=$(want_url "$p"); if [ -n "$u2" ]; then rejoin_one "$p" "$u2"; else open_one "$p"; fi; [ "$p" = "${resume[-1]:-}" ] || sleep "$DELAY"; done
   scan_key
   ktrace "result ok=$ok bad=$bad restarted=${#was[@]}"
@@ -995,8 +1001,11 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
                # the key is re-checked with one clone. For 2 min every other Delta clone is held even if it was in game a
                # moment ago (it is about to be closed). A link already waiting for its key is left alone.
-               UNIT=$(kw_unit)
-               if [ -n "$UNIT" ] && [ "$(kw_get phase)" != wait ] && { [ "$(mon_on)" != true ] || [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; }; then
+               UNIT=$(kw_unit); local kp=''
+               if [ -n "$UNIT" ] && [ "$(kw_get phase)" = wait ]; then   # a Start while a link waits = a new run, with a fresh link
+                 kp=$(kw_get probe); rm -f "$BASE/.dgkpause/$kp" 2>/dev/null; off_clear "$kp"
+                 kw_enter_probe "Start: new run, fetching a fresh Get-key link" "$kp" "$(date +%s)"; kw_set strict=$(( $(date +%s) + 120 ))
+               elif [ -n "$UNIT" ] && { [ "$(mon_on)" != true ] || [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; }; then
                  kw_enter_probe "Start" "" "$(date +%s)"; kw_set strict=$(( $(date +%s) + 120 )); fi
                kw_tick   # key watcher: with the Delta key not confirmed only the probe opens, the rest are held
                # everything held = a Get-key link is waiting for its key: keep the monitor on so the key push can reopen them
@@ -1005,7 +1014,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  echo "waiting for the Delta key (a Get-key link is out) — the clones open by themselves when it arrives"; return 0; fi
                # Only the key-check probe can open (the rest are held): open it ourselves straight into the game FULL
                # SCREEN. The Termux Start would put it in a grid tile first and it would have to be reopened (~1 min lost).
-               local kp; kp=$(kw_get probe)
+               kp=$(kw_get probe)
                if [ "$(kw_get phase)" = probe ] && [ -n "$kp" ] && [ "$nh" = 1 ] && [ ! -f "$HOLDD/$kp" ]; then
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # a restart closes what is running first
                    for p in "${APPS[@]}"; do kw_alive "$p" && root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2; fi
@@ -1057,11 +1066,16 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                DELAY=$(clone_delay); for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
                  url=$(want_url "$p"); if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; else open_one "$p" || ok=0; fi; sleep "$DELAY"; done; echo "opened ${#APPS[@]}";;
     stop_all)  # the website Stop: monitor off first (or it would rejoin them), then every clone closed
+               # A Stop always ENDS the run, even when nothing is open (every Delta clone waiting for its key): monitor
+               # off, every clone closed and on standby, the key check reset so the next Start begins a fresh run.
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^stop:1'; then
                  out=$(timeout 60 bash "$HOME/code616.sh" --stop-quiet </dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r')
-                 n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+'); [ -n "$n" ] && { sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; }
+                 n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+')
+                 if [ -n "$n" ]; then [ "$(mon_on)" = true ] && mon_off; kw_stopped; sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; fi
                fi
-               for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; termux_front; echo "stopped ${#APPS[@]}";;
+               [ "$(mon_on)" = true ] && mon_off
+               n=0; for p in "${APPS[@]}"; do kw_alive "$p" && n=$((n+1)); root "am force-stop '$p'" >/dev/null 2>&1; done
+               kw_stopped; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
     rejoin_all) DELAY=$(clone_delay); local n=0
                local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
                  if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
