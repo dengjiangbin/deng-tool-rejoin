@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-1"
-AGENT_LABEL="v0.2.1"
+AGENT_VERSION="2026.12.08-2"
+AGENT_LABEL="v0.2.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -242,6 +242,7 @@ clone_signed(){ # true only if this clone is NATIVELY logged in — the app deci
   SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
 }
 probe_status(){
+  local hl=''
   load_apps; exec_map
   local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
@@ -320,8 +321,10 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     # the map the clone is in (its heartbeat says so while in the game); kept while it loads or moves server
     if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
+    hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end)')','
   done <<< "$raw"
+  printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
 }
@@ -690,6 +693,14 @@ declare -A KHEAL_AT=() KHEAL_N=() KHEAL_WIN=() DGK_AT=()
 # Get key on it and sends the link (panel + Discord); every other keyless Delta clone is HELD closed. The Termux tool
 # leaves held clones out of Start, autostart and the monitor. Pushing the key (write_key) lifts the hold and opens them.
 HOLDD="${C616_CFG%/*}/hold"
+# Per-clone health from the last status pass (~5 s old): "pkg state running procstart hbmtime"
+hstate(){ awk -v p="$1" '$1==p{print $2; exit}' "$BASE/.health" 2>/dev/null; }
+hfield(){ awk -v p="$1" -v n="$2" '$1==p{print $n; exit}' "$BASE/.health" 2>/dev/null; }
+healthy(){ case "$(hstate "$1")" in ingame|idle) return 0;; esac; return 1; }   # its heartbeat proves Delta runs = key accepted
+# One Get-key at a time per phone: shared-key clones all fail together, but a single fetch gets one link for all of
+# them, so never run two at once. Stale after 5 min if a run dies (delta_getkey refreshes it while it works).
+DGK_LOCK="$BASE/.dgk.lock"
+dgk_busy(){ [ -f "$DGK_LOCK" ] && [ $(( $(date +%s) - $(stat -c %Y "$DGK_LOCK" 2>/dev/null || echo 0) )) -lt 300 ]; }
 delta_key_ok(){ case "${EXE[$1]:-}" in
     delta) root "for f in '$EXT_ROOT/$1/files/gloop/external/Internals/Cache/license' '$EXT_ROOT/$1/files/gloop/external/Internals/cache/license'; do [ -s \"\$f\" ] && exit 0; done; exit 1" >/dev/null 2>&1;;
     sdelta) root "[ -s /storage/emulated/0/Delta/Internals/Cache/license ] || [ -s /storage/emulated/0/Delta/Internals/cache/license ]" >/dev/null 2>&1;;
@@ -710,7 +721,7 @@ hold_sync(){ local p probe='' parked='' n=0 held='' now; now=$(date +%s); mkdir 
   [ $n -gt 0 ] && [ "$HOLD_SAID" != "$held" ] && { HOLD_SAID=$held; say "No Delta key yet: kept closed: ${held% }.${probe:+ ${probe##*.} opens alone to fetch a key link.}"; }
   [ -n "$held" ] || HOLD_SAID=''
   # the probe is open with no key: Delta shows its key screen — tap Get key and send the link (same 4-min throttle)
-  if [ -n "$probe" ] && [ ! -f "$OFFD/$probe" ] && root "pidof '$probe'" >/dev/null 2>&1 && [ $(( now - ${DGK_AT[$probe]:-0} )) -ge 240 ]; then
+  if [ -n "$probe" ] && [ ! -f "$OFFD/$probe" ] && root "pidof '$probe'" >/dev/null 2>&1 && [ $(( now - ${DGK_AT[$probe]:-0} )) -ge 240 ] && ! dgk_busy; then
     DGK_AT[$probe]=$now; say "No Delta key on ${probe##*.} — grabbing a Get-key link."
     ( delta_getkey "$probe" wait >/dev/null 2>&1 ) &
   fi; }
@@ -725,7 +736,7 @@ key_heal(){ local p list='' miss key kc now; now=$(date +%s)
     # A removed key means Delta just rejected it and put its "Welcome back / Get key" screen up. Fire the Get-key grab
     # IMMEDIATELY on the first removal (no counting) so the ad link is fetched the instant the screen appears. Re-fetch
     # at most every 4 min per clone, so a captured link has time to be used before a fresh one replaces it.
-    if [ $(( now - ${DGK_AT[$p]:-0} )) -ge 240 ]; then
+    if [ $(( now - ${DGK_AT[$p]:-0} )) -ge 240 ] && ! dgk_busy; then
       DGK_AT[$p]=$now; say "Delta rejected ${p##*.}'s key — grabbing a new Get-key link now."
       ( delta_getkey "$p" >/dev/null 2>&1 ) &
     fi
@@ -1052,14 +1063,17 @@ ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
   END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
+  : > "$DGK_LOCK"   # hold the per-phone Get-key lock
   exec_map
-  # Put every OTHER Delta clone into standby (don't open them) so none keep rejoin-looping and the target is ALONE on
-  # screen — full-screen, which keeps OCR reliable on any device size (we locate "Get key" by OCR, never fixed coords).
-  # They stay parked until a new key is pushed; the .dgkpause marker tells write_key (the push) to bring them back.
+  # Other Delta clones: a HEALTHY one (heartbeat still in game/idle) keeps farming — we never close it, even if its
+  # shared license file was just deleted; Delta hasn't rejected it yet. Only clones that are NOT healthy (stuck on the
+  # key screen) are parked, so none rejoin-loop or race us for a new key. The target comes to the front and covers the
+  # healthy ones while we OCR; we bring them back to their grid afterwards. .dgkpause marks parked clones for write_key.
   mkdir -p "$BASE/.dgkpause" 2>/dev/null
-  local dp
+  local dp; local -a KEEP=()
   for dp in "${APPS[@]}"; do case "${EXE[$dp]:-}" in delta|sdelta) ;; *) continue;; esac
     [ "$dp" = "$pkg" ] && continue
+    if healthy "$dp"; then KEEP+=("$dp"); dgk "keep ${dp##*.} running (healthy, still in game)"; continue; fi
     off_mark "$dp"; : > "$BASE/.dgkpause/$dp"; root "am force-stop '$dp'" >/dev/null 2>&1
   done
   # bring the target clone to the front (single app = full screen) so its Delta overlay is on top and tappable
@@ -1067,13 +1081,13 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
-  if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" 2>/dev/null; return 1; fi
+  if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 1; fi
   local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=15
   while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
     [ -n "$xy" ] || [ $try -ge $tries ] && break
-    try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
+    : > "$DGK_LOCK"; try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
   done
   dgk "screencap ${sz:-0}B (look $try/$tries)"
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
@@ -1122,10 +1136,18 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # kill whatever browser opened it (Chrome and the Samsung/other common ones)
   for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
   dgk "browser killed"
-  # Park the worked clone in standby too (do NOT relaunch it) — it holds here, not rejoin-looping on a dead key, until a
-  # new key is pushed. The push (write_key) clears the .dgkpause mark and brings every parked Delta clone back.
+  # Restore the healthy clones we left running: they were covered when the target came to the front, so bring each back
+  # to its grid slot. Done BEFORE closing the target, so closing it does not flash the Home screen.
+  if [ ${#KEEP[@]} -gt 0 ]; then dgk "restoring ${#KEEP[@]} healthy clone(s): ${KEEP[*]##*.}"
+    for dp in "${KEEP[@]}"; do
+      [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --grid-slot "$dp" </dev/null >/dev/null 2>&1 || true
+      root "monkey -p '$dp' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1
+    done
+  fi
+  # Park only the worked (affected) clone in standby — do NOT relaunch it — until a new key is pushed. The push
+  # (write_key) clears the .dgkpause mark and brings every parked Delta clone back. Healthy clones keep farming.
   off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
-  dgk "clone ${pkg##*.} on standby (waiting for a new key)"
+  dgk "clone ${pkg##*.} on standby (waiting for a new key); ${#KEEP[@]} healthy clone(s) kept farming"
   # Only hand the link to the panel + notify when it is COMPLETE (carries the token). A bare, Android-clipped stub is
   # useless and must never trigger the "a link is waiting" mail — that is what made the last mail a lie.
   if has_token "$url"; then
@@ -1139,7 +1161,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   else
     echo "delta getkey ${pkg##*.}: no link (button=$([ -n "$xy" ] && echo tapped || echo 'not found by OCR'))"
   fi
-  rm -f "$DGK_LOG.last" 2>/dev/null; return 0; }
+  rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 0; }
 # --- Delta reject WATCHER (the real trigger) ---
 # When Delta rejects a key it does NOT delete the license file — it leaves the file there and throws up a
 # "Welcome back! / Access Delta by completing the key system / Get key" overlay (the exact screen in the Key Panel).
@@ -1158,6 +1180,7 @@ fg_clone(){ local line
 # count how many independent Delta-key markers uiautomator can see in the dump
 delta_hits(){ printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l; }
 delta_watch(){ local p now xml sz hits; now=$(date +%s)
+  dgk_busy && { dw_trace "skip: a Get-key is already running"; return 0; }
   p=$(fg_clone)
   if [ -z "$p" ] || ! allowed "$p"; then dw_trace "fg=none (no clone on top)"; return 0; fi
   [ $(( now - ${DGK_AT[$p]:-0} )) -ge 900 ] || { dw_trace "fg=${p##*.} skip: fetched <15m ago"; return 0; }
