@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-6"
-AGENT_LABEL="v0.1.4"
+AGENT_VERSION="2026.12.07-7"
+AGENT_LABEL="v0.1.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -694,10 +694,10 @@ key_heal(){ local p list='' miss key kc now; now=$(date +%s)
     for kc in Cache cache; do put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/$kc/license" "$BASE/.keyput/$p" "$key" create >/dev/null 2>&1; done
     say "Delta removed the key of ${p##*.}; DENG put it back."
     # repeated removals in a short window = Delta keeps rejecting this key (it is expired/invalid, not just missing).
-    # After a few, fetch a fresh Get-key ad link (tap Get key -> read the link -> Key Panel). Once per 30 min per clone.
+    # After a couple, fetch a fresh Get-key ad link (tap Get key -> read the link -> Key Panel). At most once per 10 min.
     [ $(( now - ${KHEAL_WIN[$p]:-0} )) -le 1800 ] || { KHEAL_WIN[$p]=$now; KHEAL_N[$p]=0; }
     KHEAL_N[$p]=$(( ${KHEAL_N[$p]:-0} + 1 ))
-    if [ "${KHEAL_N[$p]}" -ge 3 ] && [ $(( now - ${DGK_AT[$p]:-0} )) -ge 1800 ]; then
+    if [ "${KHEAL_N[$p]}" -ge 2 ] && [ $(( now - ${DGK_AT[$p]:-0} )) -ge 600 ]; then
       DGK_AT[$p]=$now; say "Delta keeps rejecting ${p##*.}'s key — fetching a new Get-key link."
       ( delta_getkey "$p" >/dev/null 2>&1 ) &
     fi
