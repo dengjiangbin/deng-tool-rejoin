@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-2"
-AGENT_LABEL="v0.2.2"
+AGENT_VERSION="2026.12.08-3"
+AGENT_LABEL="v0.2.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -326,7 +326,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --arg keyage "$(key_age)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end)'
 }
 # Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
 # tells the owner once (it remembers which ones it has seen).
@@ -700,25 +700,52 @@ healthy(){ case "$(hstate "$1")" in ingame|idle) return 0;; esac; return 1; }   
 # One Get-key at a time per phone: shared-key clones all fail together, but a single fetch gets one link for all of
 # them, so never run two at once. Stale after 5 min if a run dies (delta_getkey refreshes it while it works).
 DGK_LOCK="$BASE/.dgk.lock"
+# How long ago the current key was pushed (seconds); empty if unknown. Used to show key age and to treat a >24h key as expiring.
+key_age(){ local t; t=$(cat "$BASE/.keypushed" 2>/dev/null); [[ "$t" =~ ^[0-9]+$ ]] && printf '%s' "$(( $(date +%s) - t ))" || printf ''; }
+key_old(){ local a; a=$(key_age); [ -n "$a" ] && [ "$a" -ge 86400 ]; }   # pushed more than 24h ago
 dgk_busy(){ [ -f "$DGK_LOCK" ] && [ $(( $(date +%s) - $(stat -c %Y "$DGK_LOCK" 2>/dev/null || echo 0) )) -lt 300 ]; }
 delta_key_ok(){ case "${EXE[$1]:-}" in
     delta) root "for f in '$EXT_ROOT/$1/files/gloop/external/Internals/Cache/license' '$EXT_ROOT/$1/files/gloop/external/Internals/cache/license'; do [ -s \"\$f\" ] && exit 0; done; exit 1" >/dev/null 2>&1;;
     sdelta) root "[ -s /storage/emulated/0/Delta/Internals/Cache/license ] || [ -s /storage/emulated/0/Delta/Internals/cache/license ]" >/dev/null 2>&1;;
     *) return 0;; esac; }
 HOLD_SAID=''
-hold_sync(){ local p probe='' parked='' n=0 held='' now; now=$(date +%s); mkdir -p "$HOLDD" 2>/dev/null
+PROVEN="$BASE/.keyproven"; KEYTEST="$BASE/.keytest"
+hold_sync(){ local p probe='' parked='' n=0 held='' now anyhealthy='' proven='' testc=''; now=$(date +%s); mkdir -p "$HOLDD" 2>/dev/null
   [ ${#APPS[@]} -gt 0 ] || return 0
   [ ${#EXE[@]} -gt 0 ] || exec_map   # executor of each clone (Delta / shared Delta / Arceus X)
-  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) [ -f "$BASE/.dgkpause/$p" ] && parked=1;; esac; done
+  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) [ -f "$BASE/.dgkpause/$p" ] && parked=1; healthy "$p" && anyhealthy=1;; esac; done
+  # A Delta clone in game right now PROVES the current key works. We remember that for 20 min; a Start-restart or a new
+  # key push clears it, which forces the next Start to open ONE test clone and wait for its heartbeat before the rest.
+  if [ -n "$anyhealthy" ]; then : > "$PROVEN"; rm -f "$KEYTEST" 2>/dev/null; proven=1
+  elif [ -f "$PROVEN" ] && [ $(( now - $(stat -c %Y "$PROVEN" 2>/dev/null || echo 0) )) -lt 1200 ]; then proven=1; fi
+  # Safety: never hold a test open for more than 3 min. If it never proved, stop gating and let every clone run — a bad
+  # key then just rejects normally and Get-key kicks in, so the farm is never left half-down over the test logic.
+  [ -z "$proven" ] && [ -f "$KEYTEST" ] && [ $(( now - $(stat -c %Y "$KEYTEST" 2>/dev/null || echo 0) )) -ge 180 ] && { proven=1; rm -f "$KEYTEST" 2>/dev/null; }
   for p in "${APPS[@]}"; do
     case "${EXE[$p]:-}" in delta|sdelta) ;; *) rm -f "$HOLDD/$p" 2>/dev/null; continue;; esac
-    if delta_key_ok "$p"; then rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
-    # one probe fetches the link — but none while a captured link is still waiting for its key (parked = waiting)
-    if [ -z "$probe" ] && [ -z "$parked" ]; then probe=$p; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
-    held+="${p##*.} "
-    [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; root "am force-stop '$p'" >/dev/null 2>&1; n=$((n+1)); }
+    if ! delta_key_ok "$p"; then
+      # no key file at all: one probe opens to fetch a link; the rest wait
+      if [ -z "$probe" ] && [ -z "$parked" ]; then probe=$p; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
+      held+="${p##*.} "; [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; root "am force-stop '$p'" >/dev/null 2>&1; n=$((n+1)); }
+      continue
+    fi
+    # has a key file but the key is NOT proven yet: open ONE test clone, hold the rest until its heartbeat proves it.
+    # Only HOLD a clone that is not already open — never close a running clone to test another (a menu Start opens them
+    # all at once; whichever heartbeats first proves the key). This gates cold starts without thrashing a live farm.
+    if [ -z "$proven" ]; then
+      if [ -z "$testc" ]; then testc=$p; [ -f "$KEYTEST" ] || : > "$KEYTEST"; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
+      if root "pidof '$p'" >/dev/null 2>&1; then rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
+      held+="${p##*.} "; [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; n=$((n+1)); }
+      continue
+    fi
+    rm -f "$HOLDD/$p" 2>/dev/null   # proven: run normally
   done
-  [ $n -gt 0 ] && [ "$HOLD_SAID" != "$held" ] && { HOLD_SAID=$held; say "No Delta key yet: kept closed: ${held% }.${probe:+ ${probe##*.} opens alone to fetch a key link.}"; }
+  # one line when the held set changes: why they are closed (no key, or waiting on the test clone)
+  local why="$held"
+  if [ -n "$held" ] && [ "$HOLD_SAID" != "$why" ]; then HOLD_SAID=$why
+    if [ -n "$probe" ]; then say "No Delta key yet: kept closed ${held% }. ${probe##*.} opens alone to fetch a key link."
+    else say "Checking the Delta key on ${testc##*.} first; ${held% } wait until it is in game."; fi
+  fi
   [ -n "$held" ] || HOLD_SAID=''
   # the probe is open with no key: Delta shows its key screen — tap Get key and send the link (same 4-min throttle)
   if [ -n "$probe" ] && [ ! -f "$OFFD/$probe" ] && root "pidof '$probe'" >/dev/null 2>&1 && [ $(( now - ${DGK_AT[$probe]:-0} )) -ge 240 ] && ! dgk_busy; then
@@ -795,6 +822,8 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   for p in "${targets[@]}"; do ktrace "  after $p: $(root "ls -la '$EXT_ROOT/$p/files/gloop/external/Internals/' '$EXT_ROOT/$p/files/gloop/external/Internals/cache/' 2>&1" | tr '\n' '|' | cut -c1-600)"; done
   ktrace "  keyfile kt=$kt exists=$([ -f "$kt" ] && echo yes || echo no) size=$(wc -c < "$kt" 2>/dev/null) | root sees: $(root "wc -c < '$kt'" 2>&1 | head -1)"
   rm -f "$kt"; root sync >/dev/null 2>&1
+  # Remember WHEN this key went on, and force a re-test: the new key is unproven until a clone heartbeats in game with it.
+  [ $ok -gt 0 ] && { date +%s > "$BASE/.keypushed" 2>/dev/null; rm -f "$BASE/.keyproven" "$BASE/.keytest" 2>/dev/null; }
   DELAY=$(clone_delay)
   # Resume: clones that were running when the key was pushed, PLUS any Delta clone that Get-key parked in standby — this
   # push is exactly the signal they were waiting for. Clear their standby mark and bring them back (rejoin if we have a link).
@@ -824,6 +853,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if [ "$(mon_on)" = true ]; then
                  local t0; rm -f "$BASE/.start.cut" "$BASE/.start.n"
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # off marks first, so the monitor does not rejoin them
+                   rm -f "$BASE/.keyproven" "$BASE/.keytest" 2>/dev/null   # a restart re-tests the key with one clone first
                    for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2
                  fi
                  t0=$(date +%s); sleep 1
@@ -1063,7 +1093,7 @@ ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
   END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
-  : > "$DGK_LOCK"   # hold the per-phone Get-key lock
+  : > "$DGK_LOCK"; busy_mark "$pkg"   # per-phone Get-key lock + tell the monitor not to rejoin-count this clone while we work it
   exec_map
   # Other Delta clones: a HEALTHY one (heartbeat still in game/idle) keeps farming — we never close it, even if its
   # shared license file was just deleted; Delta hasn't rejected it yet. Only clones that are NOT healthy (stuck on the
@@ -1087,7 +1117,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
     [ -n "$xy" ] || [ $try -ge $tries ] && break
-    : > "$DGK_LOCK"; try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
+    : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
   done
   dgk "screencap ${sz:-0}B (look $try/$tries)"
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
