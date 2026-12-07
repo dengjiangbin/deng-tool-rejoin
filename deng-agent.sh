@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-1"
-AGENT_LABEL="v0.0.9"
+AGENT_VERSION="2026.12.07-2"
+AGENT_LABEL="v0.1.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1042,6 +1042,31 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     echo "delta getkey ${pkg##*.}: no link (keyScreen=$onkey, button=$([ -n "$xy" ] && echo found || echo missing))"
   fi
   rm -f "$DGK_LOG.last" 2>/dev/null; return 0; }
+# --- Delta reject WATCHER (the real trigger) ---
+# When Delta rejects a key it does NOT delete the license file — it leaves the file there and throws up a
+# "Welcome back! / Access Delta by completing the key system / Get key" overlay (the exact screen in the Key Panel).
+# So counting key-file restores (the old trigger) never fired: the file was never missing. That overlay IS a real
+# Android view, so we watch the foreground clone for it and, when it is up, fetch a fresh Get-key link automatically.
+declare -A DW_AT=()
+# the package of the clone that is currently on top (empty if the launcher/Termux/a browser is on top)
+fg_clone(){ local line
+  line=$(root "dumpsys activity activities 2>/dev/null | grep -m1 ResumedActivity" 2>/dev/null)
+  [ -n "$line" ] || line=$(root "dumpsys window 2>/dev/null | grep -m1 mCurrentFocus" 2>/dev/null)
+  printf '%s' "$line" | grep -oE 'com\.moons\.[A-Za-z0-9._]+' | head -1; }
+# is Delta's key overlay really up? require TWO independent markers so a stray word never triggers a fetch
+delta_screen_up(){ local n
+  n=$(printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l)
+  [ "${n:-0}" -ge 2 ]; }
+delta_watch(){ local p now xml; now=$(date +%s)
+  p=$(fg_clone); { [ -n "$p" ] && allowed "$p"; } || return 0
+  [ $(( now - ${DGK_AT[$p]:-0} )) -ge 900 ] || return 0   # one fetch per clone per 15 min (Get-key link stays in the panel)
+  [ $(( now - ${DW_AT[$p]:-0} )) -ge 25 ] || return 0     # don't dump the same clone more than ~every 25s
+  DW_AT[$p]=$now
+  xml=$(ui_dump); delta_screen_up "$xml" || return 0
+  DGK_AT[$p]=$now
+  logx "delta_watch: key overlay up on ${p##*.} -> fetching a Get-key link"
+  say "Delta is making ${p##*.} redo the key — fetching a new Get-key link."
+  ( delta_getkey "$p" >/dev/null 2>&1 ) & }
 # every visible text / content-desc string, one per line
 ui_texts(){ printf '%s' "$1" | grep -oE '(text|content-desc)="[^"]*"' | sed -E 's/^[^"]*"//; s/"$//' | grep -v '^$'; }
 # pull a one-time code: a 5-8 char UPPERCASE alnum token containing at least one digit (skip obvious words)
@@ -1988,6 +2013,7 @@ loop(){
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
     if [ $((tick % 6)) = 2 ]; then key_heal; fi       # Delta threw a pushed key away: put it back
+    if [ $((tick % 6)) = 4 ]; then delta_watch; fi     # Delta's "redo the key" overlay is the real reject signal
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
