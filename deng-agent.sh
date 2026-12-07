@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-8"
-AGENT_LABEL="v0.1.6"
+AGENT_VERSION="2026.12.07-9"
+AGENT_LABEL="v0.1.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1036,25 +1036,39 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     local osd; osd=$("$t" "$shot" stdout --psm 0 2>/dev/null | tr '\n' ' ' | grep -oE 'Orientation in degrees: [0-9]+|Rotate: [0-9]+' | tr '\n' ' ')
     dgk "Get key NOT found by OCR (orientation: ${osd:-n/a}). If the words above look scrambled the overlay is rotated and OCR must rotate first."
   fi
-  # the ad link is handed to the browser as a VIEW intent — read it from logcat (full URL, no OCR)
-  local url='' i
-  for i in $(seq 1 12); do sleep 1
-    url=$(root "logcat -d 2>/dev/null" | grep -oE 'https?://[A-Za-z0-9._-]*platorelay\.com/[A-Za-z0-9?=&._~%/-]+' | tail -1)
-    [ -n "$url" ] && break
+  # The ad link opens in the browser as a VIEW intent. Android's ActivityManager log TRUNCATES long URLs with "...",
+  # so grabbing that line gives a useless stub. Instead take the LONGEST platorelay URL seen across ALL of logcat
+  # (Delta's own log and Chrome print the whole token), and ALSO read Chrome's address bar (a real view) each round
+  # before it redirects away. A usable link carries the token (?d=… or /a?…).
+  local url='' cand durl i
+  has_token(){ printf '%s' "$1" | grep -qE '\?d=|/a\?|[?&][A-Za-z0-9_]+='; }
+  for i in $(seq 1 15); do sleep 1
+    # longest non-truncated platorelay URL anywhere in logcat
+    cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+    [ -n "$cand" ] && [ "${#cand}" -gt "${#url}" ] && url="$cand"
+    has_token "$url" && break
+    # Chrome's omnibox (native view) — read the address straight off the screen before any redirect
+    durl=$(ui_dump | grep -oE "platorelay\.com[A-Za-z0-9?=&._~%/-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+    [ -n "$durl" ] && [ $(( ${#durl} + 8 )) -gt "${#url}" ] && url="https://$durl"
+    has_token "$url" && break
   done
-  [ -n "$url" ] && dgk "link: ${url:0:60}… (${#url}c)" || dgk "no platorelay link seen in logcat"
+  [ -n "$url" ] && dgk "link(${#url}c): ${url:0:100}" || dgk "no platorelay link seen"
   # kill whatever browser opened it (Chrome and the Samsung/other common ones)
   for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
   dgk "browser killed"
   # bring the clone back up (the browser took the foreground)
   root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
-  if [ -n "$url" ]; then
+  # Only hand the link to the panel + notify when it is COMPLETE (carries the token). A bare, Android-clipped stub is
+  # useless and must never trigger the "a link is waiting" mail — that is what made the last mail a lie.
+  if has_token "$url"; then
     api POST /api/device/delta-link "$(jq -nc --arg pkg "$pkg" --arg url "$url" '{pkg:$pkg,url:$url}')" >/dev/null 2>&1
     dgk "sent to Key Panel (HTTP ${HTTP:-?})"
     say "Delta key for ${pkg##*.} expired — a new Get-key link is in your Key Panel."
     echo "delta getkey ${pkg##*.}: link sent to Key Panel"
+  elif [ -n "$url" ]; then
+    dgk "link INCOMPLETE (Android clipped it in the log) — not sending, no mail. raw='$url'"
+    echo "delta getkey ${pkg##*.}: only a truncated link — not sent (see diagnostic)"
   else
-    say "Couldn't read a new Delta Get-key link for ${pkg##*.} (see diagnostic)."
     echo "delta getkey ${pkg##*.}: no link (button=$([ -n "$xy" ] && echo tapped || echo 'not found by OCR'))"
   fi
   rm -f "$DGK_LOG.last" 2>/dev/null; return 0; }
