@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-11"
-AGENT_LABEL="v0.1.9"
+AGENT_VERSION="2026.12.07-12"
+AGENT_LABEL="v0.2.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -367,7 +367,7 @@ open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"
 # A package stopped by hand (■ on the website) is marked "off": the monitor leaves it closed and its uptime pauses.
 OFFD="${C616_CFG%/*}/off"
 off_mark(){ mkdir -p "$OFFD" && : > "$OFFD/$1"; }
-off_clear(){ rm -f "$OFFD/$1" "$RJD/$1" 2>/dev/null; true; }
+off_clear(){ rm -f "$OFFD/$1" "$RJD/$1" "$BASE/.dgkpause/$1" 2>/dev/null; true; }
 RJD="${C616_CFG%/*}/rj"
 rj_mark(){ mkdir -p "$RJD" && : > "$RJD/$1"; }
 # every package stopped by hand: nothing left for the monitor to look after, so it is switched off (the mirror of ▶ switching it on)
@@ -756,7 +756,12 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   ktrace "  keyfile kt=$kt exists=$([ -f "$kt" ] && echo yes || echo no) size=$(wc -c < "$kt" 2>/dev/null) | root sees: $(root "wc -c < '$kt'" 2>&1 | head -1)"
   rm -f "$kt"; root sync >/dev/null 2>&1
   DELAY=$(clone_delay)
-  for p in "${was[@]}"; do open_one "$p"; [ "$p" = "${was[-1]}" ] || sleep "$DELAY"; done
+  # Resume: clones that were running when the key was pushed, PLUS any Delta clone that Get-key parked in standby — this
+  # push is exactly the signal they were waiting for. Clear their standby mark and bring them back (rejoin if we have a link).
+  local -a resume=(); for p in "${was[@]}"; do resume+=("$p"); done
+  for p in "${targets[@]}"; do [ -f "$BASE/.dgkpause/$p" ] || continue
+    off_clear "$p"; printf '%s\n' "${resume[@]:-}" | grep -qxF "$p" || resume+=("$p"); done
+  for p in "${resume[@]}"; do local u2; u2=$(want_url "$p"); if [ -n "$u2" ]; then rejoin_one "$p" "$u2"; else open_one "$p"; fi; [ "$p" = "${resume[-1]:-}" ] || sleep "$DELAY"; done
   scan_key
   ktrace "result ok=$ok bad=$bad restarted=${#was[@]}"
   echo "key saved on $ok clone(s)$([ $bad -gt 0 ] && echo ", failed on $bad")$([ ${#was[@]} -gt 0 ] && echo ", restarted ${#was[@]}")"
@@ -1018,7 +1023,16 @@ ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
   exec_map
-  # bring the clone to the front so its Delta overlay is on top and tappable
+  # Put every OTHER Delta clone into standby (don't open them) so none keep rejoin-looping and the target is ALONE on
+  # screen — full-screen, which keeps OCR reliable on any device size (we locate "Get key" by OCR, never fixed coords).
+  # They stay parked until a new key is pushed; the .dgkpause marker tells write_key (the push) to bring them back.
+  mkdir -p "$BASE/.dgkpause" 2>/dev/null
+  local dp
+  for dp in "${APPS[@]}"; do case "${EXE[$dp]:-}" in delta|sdelta) ;; *) continue;; esac
+    [ "$dp" = "$pkg" ] && continue
+    off_mark "$dp"; : > "$BASE/.dgkpause/$dp"; root "am force-stop '$dp'" >/dev/null 2>&1
+  done
+  # bring the target clone to the front (single app = full screen) so its Delta overlay is on top and tappable
   root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
@@ -1075,8 +1089,10 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # kill whatever browser opened it (Chrome and the Samsung/other common ones)
   for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
   dgk "browser killed"
-  # bring the clone back up (the browser took the foreground)
-  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  # Park the worked clone in standby too (do NOT relaunch it) — it holds here, not rejoin-looping on a dead key, until a
+  # new key is pushed. The push (write_key) clears the .dgkpause mark and brings every parked Delta clone back.
+  off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
+  dgk "clone ${pkg##*.} on standby (waiting for a new key)"
   # Only hand the link to the panel + notify when it is COMPLETE (carries the token). A bare, Android-clipped stub is
   # useless and must never trigger the "a link is waiting" mail — that is what made the last mail a lie.
   if has_token "$url"; then
