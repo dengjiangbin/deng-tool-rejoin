@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-4"
-AGENT_LABEL="v0.2.4"
+AGENT_VERSION="2026.12.08-5"
+AGENT_LABEL="v0.2.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1117,8 +1117,10 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     if healthy "$dp"; then KEEP+=("$dp"); dgk "keep ${dp##*.} running (healthy, still in game)"; continue; fi
     off_mark "$dp"; : > "$BASE/.dgkpause/$dp"; root "am force-stop '$dp'" >/dev/null 2>&1
   done
-  # bring the target clone to the front (single app = full screen) so its Delta overlay is on top and tappable
-  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3
+  # Bring the target to the front ONLY if something else is on top. A clone that is joining the game or already
+  # showing Delta's overlay is on top already — re-launching it opens its Roblox HOME activity and drags it to the
+  # lobby (that is exactly how a fresh clone got stuck at the lobby). So never LAUNCHER a clone that is already on top.
+  if [ "$(fg_clone)" != "$pkg" ]; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
@@ -1128,7 +1130,8 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
     [ -n "$xy" ] || [ $try -ge $tries ] && break
-    : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
+    : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6
+    [ "$(fg_clone)" != "$pkg" ] && { root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }   # only if something else took the front; never drag an in-game clone to its lobby
   done
   dgk "screencap ${sz:-0}B (look $try/$tries)"
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
