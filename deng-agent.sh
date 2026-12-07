@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-2"
-AGENT_LABEL="v0.1.0"
+AGENT_VERSION="2026.12.07-3"
+AGENT_LABEL="v0.1.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1048,21 +1048,26 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
 # So counting key-file restores (the old trigger) never fired: the file was never missing. That overlay IS a real
 # Android view, so we watch the foreground clone for it and, when it is up, fetch a fresh Get-key link automatically.
 declare -A DW_AT=()
+DW_LOG="$BASE/.deltawatch"
+# keep a short rolling trace of every watch tick, so the diagnostic shows WHY it did or didn't fire
+dw_trace(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$DW_LOG"; tail -n 24 "$DW_LOG" > "$DW_LOG.t" 2>/dev/null && mv "$DW_LOG.t" "$DW_LOG" 2>/dev/null; }
 # the package of the clone that is currently on top (empty if the launcher/Termux/a browser is on top)
 fg_clone(){ local line
   line=$(root "dumpsys activity activities 2>/dev/null | grep -m1 ResumedActivity" 2>/dev/null)
-  [ -n "$line" ] || line=$(root "dumpsys window 2>/dev/null | grep -m1 mCurrentFocus" 2>/dev/null)
+  [ -n "$line" ] || line=$(root "dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY" 2>/dev/null)
+  [ -n "$line" ] || line=$(root "dumpsys window 2>/dev/null | grep -m1 -E 'mCurrentFocus|mFocusedApp'" 2>/dev/null)
   printf '%s' "$line" | grep -oE 'com\.moons\.[A-Za-z0-9._]+' | head -1; }
-# is Delta's key overlay really up? require TWO independent markers so a stray word never triggers a fetch
-delta_screen_up(){ local n
-  n=$(printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l)
-  [ "${n:-0}" -ge 2 ]; }
-delta_watch(){ local p now xml; now=$(date +%s)
-  p=$(fg_clone); { [ -n "$p" ] && allowed "$p"; } || return 0
-  [ $(( now - ${DGK_AT[$p]:-0} )) -ge 900 ] || return 0   # one fetch per clone per 15 min (Get-key link stays in the panel)
+# count how many independent Delta-key markers uiautomator can see in the dump
+delta_hits(){ printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l; }
+delta_watch(){ local p now xml sz hits; now=$(date +%s)
+  p=$(fg_clone)
+  if [ -z "$p" ] || ! allowed "$p"; then dw_trace "fg=none (no clone on top)"; return 0; fi
+  [ $(( now - ${DGK_AT[$p]:-0} )) -ge 900 ] || { dw_trace "fg=${p##*.} skip: fetched <15m ago"; return 0; }
   [ $(( now - ${DW_AT[$p]:-0} )) -ge 25 ] || return 0     # don't dump the same clone more than ~every 25s
   DW_AT[$p]=$now
-  xml=$(ui_dump); delta_screen_up "$xml" || return 0
+  xml=$(ui_dump); sz=${#xml}; hits=$(delta_hits "$xml")
+  dw_trace "fg=${p##*.} dumpB=$sz hits=$hits $([ "$hits" -lt 2 ] && printf 'seen:%s' "$(ui_texts "$xml" | tr '\n' '|' | cut -c1-120)")"
+  [ "${hits:-0}" -ge 2 ] || return 0
   DGK_AT[$p]=$now
   logx "delta_watch: key overlay up on ${p##*.} -> fetching a Get-key link"
   say "Delta is making ${p##*.} redo the key — fetching a new Get-key link."
@@ -1782,6 +1787,15 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   if [ -f "$BASE/.quicklast" ]; then cat "$BASE/.quicklast" 2>/dev/null; else echo "  (no quick_auto run yet)"; fi
   echo; echo "===== DELTA GET-KEY (last run) ====="
   if [ -f "$BASE/.deltalast" ]; then cat "$BASE/.deltalast" 2>/dev/null; else echo "  (no Get-key run yet)"; fi
+  echo; echo "===== DELTA WATCH (trace: why it did/didn't fire) ====="
+  if [ -f "$DW_LOG" ]; then tail -n 24 "$DW_LOG" 2>/dev/null; else echo "  (watcher has not ticked yet)"; fi
+  echo; echo "===== DELTA WATCH LIVE PROBE (can uiautomator read the foreground right now?) ====="
+  { local _p _xml _sz _h; _p=$(fg_clone); _xml=$(ui_dump); _sz=${#_xml}; _h=$(delta_hits "$_xml")
+    echo "  foreground clone : ${_p:-<none / not a com.moons clone on top>}"
+    echo "  ui_dump bytes    : $_sz $([ "$_sz" -lt 400 ] && echo '(near-empty -> uiautomator likely CANNOT read this screen; it is a GL/canvas surface)')"
+    echo "  delta markers    : $_h (need >=2 to fire)"
+    echo "  readable strings : $(ui_texts "$_xml" | tr '\n' '|' | cut -c1-500)"
+  } 2>/dev/null
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
   echo; echo "===== LAST DELTA KEY PUSH (trace) ====="; cat "$BASE/.keytrace" 2>/dev/null || echo "  (no push since v4.44)"
