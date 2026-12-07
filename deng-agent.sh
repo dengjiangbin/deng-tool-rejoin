@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-7"
-AGENT_LABEL="v0.1.5"
+AGENT_VERSION="2026.12.07-8"
+AGENT_LABEL="v0.1.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -693,12 +693,11 @@ key_heal(){ local p list='' miss key kc now; now=$(date +%s)
     key=$(cat "$BASE/.keyput/$p" 2>/dev/null); [[ "$key" =~ ^[A-Za-z0-9._=-]+$ ]] || continue
     for kc in Cache cache; do put_key_file "$EXT_ROOT/$p/files/gloop/external/Internals/$kc/license" "$BASE/.keyput/$p" "$key" create >/dev/null 2>&1; done
     say "Delta removed the key of ${p##*.}; DENG put it back."
-    # repeated removals in a short window = Delta keeps rejecting this key (it is expired/invalid, not just missing).
-    # After a couple, fetch a fresh Get-key ad link (tap Get key -> read the link -> Key Panel). At most once per 10 min.
-    [ $(( now - ${KHEAL_WIN[$p]:-0} )) -le 1800 ] || { KHEAL_WIN[$p]=$now; KHEAL_N[$p]=0; }
-    KHEAL_N[$p]=$(( ${KHEAL_N[$p]:-0} + 1 ))
-    if [ "${KHEAL_N[$p]}" -ge 2 ] && [ $(( now - ${DGK_AT[$p]:-0} )) -ge 600 ]; then
-      DGK_AT[$p]=$now; say "Delta keeps rejecting ${p##*.}'s key — fetching a new Get-key link."
+    # A removed key means Delta just rejected it and put its "Welcome back / Get key" screen up. Fire the Get-key grab
+    # IMMEDIATELY on the first removal (no counting) so the ad link is fetched the instant the screen appears. Re-fetch
+    # at most every 4 min per clone, so a captured link has time to be used before a fresh one replaces it.
+    if [ $(( now - ${DGK_AT[$p]:-0} )) -ge 240 ]; then
+      DGK_AT[$p]=$now; say "Delta rejected ${p##*.}'s key — grabbing a new Get-key link now."
       ( delta_getkey "$p" >/dev/null 2>&1 ) &
     fi
   done; }
@@ -2046,7 +2045,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
-    if [ $((tick % 6)) = 2 ]; then key_heal; fi       # Delta threw a pushed key away: put it back; repeated = fetch a new Get-key link
+    if [ $((tick % 2)) = 0 ]; then key_heal; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
