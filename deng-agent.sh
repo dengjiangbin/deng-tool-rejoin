@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-12"
-AGENT_LABEL="v0.2.0"
+AGENT_VERSION="2026.12.08-1"
+AGENT_LABEL="v0.2.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -320,7 +320,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
     # the map the clone is in (its heartbeat says so while in the game); kept while it loads or moves server
     if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $place != "" then {place:$place} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end)')','
   done <<< "$raw"
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips}'
@@ -685,6 +685,35 @@ sd_cleanup(){ local p n=0
 # The last key pushed to each clone is kept in .keyput; when that clone's Delta folder has no key file left,
 # it is written back (never over a key that is there, so a key typed into Delta by hand stays).
 declare -A KHEAL_AT=() KHEAL_N=() KHEAL_WIN=() DGK_AT=()
+# ---- Delta key gate: never open every Delta clone when there is no Delta key ----
+# A Delta clone with no key file only sits on Delta's key screen. So: one clone (the "probe") opens alone and DENG taps
+# Get key on it and sends the link (panel + Discord); every other keyless Delta clone is HELD closed. The Termux tool
+# leaves held clones out of Start, autostart and the monitor. Pushing the key (write_key) lifts the hold and opens them.
+HOLDD="${C616_CFG%/*}/hold"
+delta_key_ok(){ case "${EXE[$1]:-}" in
+    delta) root "for f in '$EXT_ROOT/$1/files/gloop/external/Internals/Cache/license' '$EXT_ROOT/$1/files/gloop/external/Internals/cache/license'; do [ -s \"\$f\" ] && exit 0; done; exit 1" >/dev/null 2>&1;;
+    sdelta) root "[ -s /storage/emulated/0/Delta/Internals/Cache/license ] || [ -s /storage/emulated/0/Delta/Internals/cache/license ]" >/dev/null 2>&1;;
+    *) return 0;; esac; }
+HOLD_SAID=''
+hold_sync(){ local p probe='' parked='' n=0 held='' now; now=$(date +%s); mkdir -p "$HOLDD" 2>/dev/null
+  [ ${#APPS[@]} -gt 0 ] || return 0
+  [ ${#EXE[@]} -gt 0 ] || exec_map   # executor of each clone (Delta / shared Delta / Arceus X)
+  for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) [ -f "$BASE/.dgkpause/$p" ] && parked=1;; esac; done
+  for p in "${APPS[@]}"; do
+    case "${EXE[$p]:-}" in delta|sdelta) ;; *) rm -f "$HOLDD/$p" 2>/dev/null; continue;; esac
+    if delta_key_ok "$p"; then rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
+    # one probe fetches the link — but none while a captured link is still waiting for its key (parked = waiting)
+    if [ -z "$probe" ] && [ -z "$parked" ]; then probe=$p; rm -f "$HOLDD/$p" 2>/dev/null; continue; fi
+    held+="${p##*.} "
+    [ -f "$HOLDD/$p" ] || { : > "$HOLDD/$p"; root "am force-stop '$p'" >/dev/null 2>&1; n=$((n+1)); }
+  done
+  [ $n -gt 0 ] && [ "$HOLD_SAID" != "$held" ] && { HOLD_SAID=$held; say "No Delta key yet: kept closed: ${held% }.${probe:+ ${probe##*.} opens alone to fetch a key link.}"; }
+  [ -n "$held" ] || HOLD_SAID=''
+  # the probe is open with no key: Delta shows its key screen — tap Get key and send the link (same 4-min throttle)
+  if [ -n "$probe" ] && [ ! -f "$OFFD/$probe" ] && root "pidof '$probe'" >/dev/null 2>&1 && [ $(( now - ${DGK_AT[$probe]:-0} )) -ge 240 ]; then
+    DGK_AT[$probe]=$now; say "No Delta key on ${probe##*.} — grabbing a Get-key link."
+    ( delta_getkey "$probe" wait >/dev/null 2>&1 ) &
+  fi; }
 key_heal(){ local p list='' miss key kc now; now=$(date +%s)
   for p in "${APPS[@]}"; do [ -s "$BASE/.keyput/$p" ] && list+="$p "; done; [ -n "$list" ] || return 0
   miss=$(root "for p in $list; do d='$EXT_ROOT'/\$p/files/gloop/external/Internals; [ -d \"\$d\" ] || continue; [ -f \"\$d/Cache/license\" ] || [ -f \"\$d/cache/license\" ] || echo \$p; done" 2>/dev/null)
@@ -759,8 +788,8 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   # Resume: clones that were running when the key was pushed, PLUS any Delta clone that Get-key parked in standby — this
   # push is exactly the signal they were waiting for. Clear their standby mark and bring them back (rejoin if we have a link).
   local -a resume=(); for p in "${was[@]}"; do resume+=("$p"); done
-  for p in "${targets[@]}"; do [ -f "$BASE/.dgkpause/$p" ] || continue
-    off_clear "$p"; printf '%s\n' "${resume[@]:-}" | grep -qxF "$p" || resume+=("$p"); done
+  for p in "${targets[@]}"; do [ -f "$BASE/.dgkpause/$p" ] || [ -f "$HOLDD/$p" ] || continue
+    rm -f "$HOLDD/$p" 2>/dev/null; off_clear "$p"; printf '%s\n' "${resume[@]:-}" | grep -qxF "$p" || resume+=("$p"); done
   for p in "${resume[@]}"; do local u2; u2=$(want_url "$p"); if [ -n "$u2" ]; then rejoin_one "$p" "$u2"; else open_one "$p"; fi; [ "$p" = "${resume[-1]:-}" ] || sleep "$DELAY"; done
   scan_key
   ktrace "result ok=$ok bad=$bad restarted=${#was[@]}"
@@ -777,6 +806,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
+               load_apps; exec_map; hold_sync   # Delta clones with no key stay closed (one opens to fetch the key link)
                # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
                # the monitor already looks after clones started one by one (▶ on a clone): open the clones that are not
                # running yet, one after another like the Termux Start, and leave the running ones alone (a restart closes them first)
@@ -787,7 +817,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  fi
                  t0=$(date +%s); sleep 1
                  ( DELAY=$(clone_delay); n=0; first=1
-                   for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && continue
+                   for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
                      [ $first = 1 ] || sleep "$DELAY"; first=0
                      # stopped with its own ■ while this Start was opening the others: stays closed
                      [ -f "$OFFD/$p" ] && [ "$(stat -c %Y "$OFFD/$p" 2>/dev/null || echo 0)" -gt "$t0" ] && continue
@@ -816,7 +846,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  n=$(grep -c 'Dibuka' <<<"$out"); [ "$n" -gt 0 ] && { echo "started $n clone$([ "$n" = 1 ] || echo s)"; return 0; }
                  echo "$(grep -v '^ *$' <<<"$out" | tail -1)"; return 1
                fi
-               DELAY=$(clone_delay); for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && continue
+               DELAY=$(clone_delay); for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
                  url=$(want_url "$p"); if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; else open_one "$p" || ok=0; fi; sleep "$DELAY"; done; echo "opened ${#APPS[@]}";;
     stop_all)  # the website Stop: monitor off first (or it would rejoin them), then every clone closed
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^stop:1'; then
@@ -825,7 +855,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                fi
                for p in "${APPS[@]}"; do root "am force-stop '$p'" >/dev/null 2>&1; done; termux_front; echo "stopped ${#APPS[@]}";;
     rejoin_all) DELAY=$(clone_delay); local n=0
-               local o=0; for p in "${APPS[@]}"; do url=$(want_url "$p")
+               local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
                  if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
                  else root "am force-stop '$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
                [ $((n+o)) -gt 0 ] || { echo 'failed'; return 1; }
@@ -1038,12 +1068,15 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
   if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" 2>/dev/null; return 1; fi
-  local me shot="$BASE/.dgk.png" tsv sz xy; me=$(id -u); rm -f "$shot" 2>/dev/null
-  root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
-  sz=$(wc -c < "$shot" 2>/dev/null); dgk "screencap ${sz:-0}B"
-  tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null)
+  local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=15
+  while :; do rm -f "$shot" 2>/dev/null
+    root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
+    sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
+    [ -n "$xy" ] || [ $try -ge $tries ] && break
+    try=$((try+1)); sleep 6; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1   # keep it in front while Delta loads
+  done
+  dgk "screencap ${sz:-0}B (look $try/$tries)"
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
-  xy=$(ocr_tap_getkey "$tsv")
   # clean slate so we NEVER return a stale/expired link: clear logcat and kill any browser left from a previous run,
   # then stamp the tap time — we only accept a Chrome-History row visited AFTER this moment (a fresh link, not a cached one).
   root "logcat -c" >/dev/null 2>&1
@@ -2094,7 +2127,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
-    if [ $((tick % 2)) = 0 ]; then key_heal; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
+    if [ $((tick % 2)) = 0 ]; then key_heal; hold_sync; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
