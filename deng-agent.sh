@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-8"
-AGENT_LABEL="v0.2.8"
+AGENT_VERSION="2026.12.08-9"
+AGENT_LABEL="v0.2.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -355,8 +355,28 @@ probe_sys(){
 # ---------- command execution ----------
 # Before a stopped clone is (re)launched, put it back in its grid slot (same math as
 # code616 Start All), so a clone the user resized doesn't come back at that size.
-grid_slot(){ [ -f "$HOME/code616.sh" ] || return 0; root "pidof '$1'" >/dev/null 2>&1 && return 0
+grid_slot(){ root "pidof '$1'" >/dev/null 2>&1 && return 0
+  [ -f "$FULLD/$1" ] && { full_bounds "$1"; return 0; }   # the key-check probe opens FULL SCREEN (Delta's key screen fits)
+  [ -f "$HOME/code616.sh" ] || return 0
   timeout 20 bash "$HOME/code616.sh" --grid-slot "$1" </dev/null >/dev/null 2>&1 || true; }
+# Full screen for the Delta key-check probe: in a small grid tile Delta's "Welcome back" panel is clipped and the Get key
+# button is off-screen, so OCR can never find it. A clone's window size is the left/top/right/bottom in its own
+# <pkg>_preferences.xml, read when it opens (the same file the grid writes), so the probe gets full-screen bounds before
+# it opens. Once the key is confirmed the probe is reopened into its grid slot.
+FULLD="$BASE/.fullslot"
+full_wh(){ local sz w h t; sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); [[ "$sz" =~ ^[0-9]+x[0-9]+$ ]] || return 1
+  w=${sz%x*}; h=${sz#*x}
+  case "$(cfg_num ORIENT 0)" in 1) [ "$w" -gt "$h" ] && { t=$w; w=$h; h=$t; };; 2) [ "$w" -lt "$h" ] && { t=$w; w=$h; h=$t; };; esac
+  printf '%s %s' "$w" "$h"; }
+full_bounds(){ local wh w h xml="/data/data/$1/shared_prefs/$1_preferences.xml"; allowed "$1" || return 1
+  wh=$(full_wh) || return 1; w=${wh% *}; h=${wh#* }
+  root "f='$xml'; [ -f \"\$f\" ] && grep -q 'left\" value=' \"\$f\" || exit 1; o=\$(stat -c %u:%g \"\$f\"); m=\$(stat -c %a \"\$f\")
+    sed -i -e 's/left\" value=\"[^\"]*\"/left\" value=\"0\"/g' -e 's/top\" value=\"[^\"]*\"/top\" value=\"0\"/g' -e 's/right\" value=\"[^\"]*\"/right\" value=\"$w\"/g' -e 's/bottom\" value=\"[^\"]*\"/bottom\" value=\"$h\"/g' \"\$f\" && chown \$o \"\$f\" && chmod \$m \"\$f\"; restorecon \"\$f\" 2>/dev/null; true" >/dev/null 2>&1; }
+# is the clone set to open full screen? (its window prefs hold the full-screen bounds)
+is_full(){ local wh w h b; wh=$(full_wh) || return 1; w=${wh% *}; h=${wh#* }
+  b=$(root "grep -oE '(left|top|right|bottom)\" value=\"[0-9]+' '/data/data/$1/shared_prefs/$1_preferences.xml'" 2>/dev/null | tr -d '"' | sed 's/ value=/=/' | tr '\n' ' ')
+  [ -z "$b" ] && return 0   # no window prefs at all: nothing to resize, treat as full screen
+  [[ " $b" == *" left=0 "* && " $b" == *" top=0 "* && " $b" == *" right=$w "* && " $b" == *" bottom=$h "* ]]; }
 # Fresh "starting" heartbeat: code616's auto-rejoin would otherwise read the previous
 # session's file (old/"dc") and kill the clone while it is still loading. Keeps the
 # file's owner so the game can keep writing it.
@@ -748,7 +768,8 @@ kw_enter_probe(){ local why="$1" P="${2:-}" since="${3:-$(date +%s)}" p old
   if [ -z "$P" ]; then for p in $UNIT; do kw_alive "$p" && ! healthy "$p" && { P=$p; break; }; done   # already open, not in game
     old=$(kw_get probe); [ -n "$P" ] || { [[ " $UNIT " == *" $old "* ]] && P=$old; }
     [ -n "$P" ] || P=${UNIT%% *}; fi
-  kw_set phase=probe probe="$P" since="$since" pstart="$(date +%s)" opened=0 restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0
+  kw_set phase=probe probe="$P" since="$since" pstart="$(date +%s)" opened=0 restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0
+  rm -rf "$FULLD" 2>/dev/null; mkdir -p "$FULLD" 2>/dev/null; : > "$FULLD/$P"   # the probe opens full screen
   rm -f "$KWL" 2>/dev/null
   kwlog "probe ${P##*.}: $why"
   say "Delta key check: ${P##*.} goes first, the other Delta clones wait until it is in game ($why)."; }
@@ -782,8 +803,8 @@ kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]
 # key pushed (write_key, in the worker): the probe comes back first and re-checks the NEW key; the rest stay held
 kw_keypushed(){ local P now; now=$(date +%s); [ ${#EXE[@]} -gt 0 ] || exec_map; UNIT=$(kw_unit); [ -n "$UNIT" ] || return 0
   P=$(kw_get probe); [[ " $UNIT " == *" $P "* ]] || P=${UNIT%% *}
-  rm -f "$BASE/.dgkpause/$P" "$HOLDD/$P" 2>/dev/null; off_clear "$P"
-  kw_set phase=probe probe="$P" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0
+  rm -f "$BASE/.dgkpause/$P" "$HOLDD/$P" 2>/dev/null; off_clear "$P"; mkdir -p "$FULLD" 2>/dev/null; : > "$FULLD/$P"
+  kw_set phase=probe probe="$P" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0
   kwlog "key pushed -> ${P##*.} re-checks the new key first"; printf '%s' "$P"; }
 kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=''; now=$(date +%s)
   [ ${#APPS[@]} -gt 0 ] || return 0
@@ -805,7 +826,7 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
     break; done
   case "$ph" in
   ok)
-    kw_holds
+    kw_holds; rm -rf "$FULLD" 2>/dev/null
     for p in $UNIT; do kw_alive "$p" && { any=1; break; }; done
     if [ -z "$any" ]; then start_busy || kw_enter_probe "every Delta clone is closed; the next start checks the key first" "" "$now"; return 0; fi
     for p in $UNIT; do [ "${EXE[$p]}" = sdelta ] && { sd=$p; break; }; done
@@ -827,7 +848,10 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
   for p in $UNIT; do [ "$p" = "$P" ] && continue; [ "$(kw_num strict)" -lt "$now" ] && kw_alive "$p" && healthy "$p" && continue; hold+="$p "; done
   kw_holds $hold
   if q=$(kw_confirmed "$since"); then kw_set phase=ok; kw_holds; rm -f "$KWL" 2>/dev/null
-    kwlog "confirmed: ${q##*.} is in game"; say "Delta key works (${q##*.} is in game) — the other Delta clones open one by one."; return 0; fi
+    kwlog "confirmed: ${q##*.} is in game"; say "Delta key works (${q##*.} is in game) — the other Delta clones open one by one."
+    if [ -f "$FULLD/$P" ]; then rm -f "$FULLD/$P" 2>/dev/null
+      kw_alive "$P" && is_full "$P" && { kwlog "${P##*.} back from full screen to its grid slot"; ( kw_open "$P" ) >/dev/null 2>&1 & }; fi
+    return 0; fi
   [ "$(mon_on)" = true ] || return 0           # not started: keep the holds for the next Start, open nothing
   busy_mark "$P"                               # the monitor leaves the probe to us
   dgk_busy && return 0                         # a Get-key run is working the screen
@@ -836,6 +860,12 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
       ( kw_open "$P" ) >/dev/null 2>&1 & fi
     return 0; fi
   # age = how long THIS launch has been the probe (a clone already running when it became the probe starts at 0)
+  [ -f "$FULLD/$P" ] || { mkdir -p "$FULLD" 2>/dev/null; : > "$FULLD/$P"; }
+  if [ "$(kw_num fulltries)" -lt 2 ] && ! is_full "$P"; then o=$(kw_num opened)
+    if [ $((now - o)) -ge 75 ]; then kw_set opened="$now" gk=0 fulltries=$(( $(kw_num fulltries) + 1 ))
+      kwlog "${P##*.} is in a small window -> reopening it full screen so the Get key button is visible (try $(kw_num fulltries))"
+      ( kw_open "$P" ) >/dev/null 2>&1 & fi
+    return 0; fi
   ps=$(hfield "$P" 4); [[ "$ps" =~ ^[0-9]+$ ]] || ps=$now; o=$(kw_num pstart); [ "$o" -gt "$ps" ] && age=$((now - o)) || age=$((now - ps))
   [ "$(kw_get nudgeps)" = "$ps" ] || kw_set nudgeps="$ps" nudges=0
   if [ -f "$KWL" ]; then read -r vt v rest < "$KWL"
