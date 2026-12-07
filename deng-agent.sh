@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-6"
-AGENT_LABEL="v0.2.6"
+AGENT_VERSION="2026.12.08-7"
+AGENT_LABEL="v0.2.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1192,22 +1192,24 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
       root "monkey -p '$dp' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1
     done
   fi
-  # Park only the worked (affected) clone in standby — do NOT relaunch it — until a new key is pushed. The push
-  # (write_key) clears the .dgkpause mark and brings every parked Delta clone back. Healthy clones keep farming.
-  off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
-  dgk "clone ${pkg##*.} on standby (waiting for a new key); ${#KEEP[@]} healthy clone(s) kept farming"
-  # Only hand the link to the panel + notify when it is COMPLETE (carries the token). A bare, Android-clipped stub is
-  # useless and must never trigger the "a link is waiting" mail — that is what made the last mail a lie.
+  # Park the worked clone in standby ONLY when a COMPLETE link was captured — then a key is genuinely on its way and the
+  # clone should wait for it. If NO link was captured (OCR missed the button, overlay not up yet), parking it would make
+  # hold_sync think "a link is waiting" and stop opening ANY clone — that deadlocked the whole farm. So on a miss we do
+  # NOT park: we leave the clone running to try again next cycle.
   if has_token "$url"; then
+    off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
+    dgk "clone ${pkg##*.} on standby (waiting for a new key); ${#KEEP[@]} healthy clone(s) kept farming"
     api POST /api/device/delta-link "$(jq -nc --arg pkg "$pkg" --arg url "$url" '{pkg:$pkg,url:$url}')" >/dev/null 2>&1
     dgk "sent to Key Panel (HTTP ${HTTP:-?})"
     say "Delta key for ${pkg##*.} expired — a new Get-key link is in your Key Panel."
     echo "delta getkey ${pkg##*.}: link sent to Key Panel"
     DGKFAIL[$pkg]=0; DGK_SENT[$pkg]=$(date +%s)
   elif [ -n "$url" ]; then
-    dgk "link INCOMPLETE (Android clipped it in the log) — not sending, no mail. raw='$url'"
+    rm -f "$BASE/.dgkpause/$pkg" 2>/dev/null; off_clear "$pkg"   # not a real wait: don't park
+    dgk "link INCOMPLETE (Android clipped it in the log) — not sending, left ${pkg##*.} to retry"
     echo "delta getkey ${pkg##*.}: only a truncated link — not sent (see diagnostic)"
   else
+    rm -f "$BASE/.dgkpause/$pkg" 2>/dev/null; off_clear "$pkg"   # no link = don't park (never deadlock the farm)
     echo "delta getkey ${pkg##*.}: no link (button=$([ -n "$xy" ] && echo tapped || echo 'not found by OCR'))"
     # Rule F: after 3 Get-key tries in a row where OCR could not find the button, mail a heads-up with what OCR DID read,
     # so the owner knows the auto-fetch is stuck and what the screen looks like. Resets on the next success.
@@ -2164,6 +2166,10 @@ ensure_tesseract(){
 # ---------- main loop ----------
 loop(){
   say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
+  # Fresh start (incl. after an update): drop any Get-key standby/test markers. A real "waiting for a key" is re-derived
+  # from the live state within seconds; this clears any stale park left by an earlier failed Get-key so the farm can open.
+  rm -rf "$BASE/.dgkpause" "$BASE/.keytest" "$BASE/.keyproven" 2>/dev/null; mkdir -p "$BASE/.dgkpause" 2>/dev/null
+  rm -f "${C616_CFG%/*}/hold"/* 2>/dev/null
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
   local FIFO="$BASE/cmd.fifo"; rm -f "$FIFO"; mkfifo -m 600 "$FIFO"
   worker < "$FIFO" & WORKER=$!
