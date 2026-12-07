@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-9"
-AGENT_LABEL="v0.1.7"
+AGENT_VERSION="2026.12.07-10"
+AGENT_LABEL="v0.1.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1036,23 +1036,33 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     local osd; osd=$("$t" "$shot" stdout --psm 0 2>/dev/null | tr '\n' ' ' | grep -oE 'Orientation in degrees: [0-9]+|Rotate: [0-9]+' | tr '\n' ' ')
     dgk "Get key NOT found by OCR (orientation: ${osd:-n/a}). If the words above look scrambled the overlay is rotated and OCR must rotate first."
   fi
-  # The ad link opens in the browser as a VIEW intent. Android's ActivityManager log TRUNCATES long URLs with "...",
-  # so grabbing that line gives a useless stub. Instead take the LONGEST platorelay URL seen across ALL of logcat
-  # (Delta's own log and Chrome print the whole token), and ALSO read Chrome's address bar (a real view) each round
-  # before it redirects away. A usable link carries the token (?d=… or /a?…).
-  local url='' cand durl i
+  # The ad link opens in Chrome. Android's VIEW-intent log AND Chrome's address bar both CLIP long URLs (and the bar
+  # drops the "auth." subdomain), so neither has the whole thing. The only complete copy is the exact URL Chrome
+  # recorded in its History DB. Give Chrome a few seconds to load + commit the page, then read it from History.
   has_token(){ printf '%s' "$1" | grep -qE '\?d=|/a\?|[?&][A-Za-z0-9_]+='; }
-  for i in $(seq 1 15); do sleep 1
-    # longest non-truncated platorelay URL anywhere in logcat
-    cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
-    [ -n "$cand" ] && [ "${#cand}" -gt "${#url}" ] && url="$cand"
-    has_token "$url" && break
-    # Chrome's omnibox (native view) — read the address straight off the screen before any redirect
-    durl=$(ui_dump | grep -oE "platorelay\.com[A-Za-z0-9?=&._~%/-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
-    [ -n "$durl" ] && [ $(( ${#durl} + 8 )) -gt "${#url}" ] && url="https://$durl"
-    has_token "$url" && break
-  done
-  [ -n "$url" ] && dgk "link(${#url}c): ${url:0:100}" || dgk "no platorelay link seen"
+  local url='' cand durl me2 bp pkg_b rel hdb="/data/local/tmp/.hist.db"; me2=$(id -u)
+  local SQL3; SQL3=$(command -v sqlite3 2>/dev/null)
+  sleep 7   # let Chrome open the page and write it to History
+  # 1) longest non-truncated platorelay URL in logcat (sometimes printed whole) — cheap first try
+  cand=$(root "logcat -d 2>/dev/null" | grep -oE "https?://[^ \"']*platorelay\.com[^ \"']*" | grep -v '\.\.\.' | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+  has_token "$cand" && url="$cand"
+  # 2) Chrome History DB — the full, untruncated, correct-subdomain URL. Copy it out (+wal/+shm) and query newest.
+  if ! has_token "$url" && [ -n "$SQL3" ]; then
+    for bp in "com.android.chrome|app_chrome/Default" "com.android.chrome|app_chrome" "com.sec.android.app.sbrowser|app_sbrowser/Default"; do
+      pkg_b=${bp%%|*}; rel=${bp##*|}
+      root "d=/data/data/$pkg_b/$rel/History; [ -f \"\$d\" ] && { cp \"\$d\" '$hdb'; cp \"\$d\"-wal '$hdb-wal' 2>/dev/null; cp \"\$d\"-shm '$hdb-shm' 2>/dev/null; chown $me2 '$hdb' '$hdb-wal' '$hdb-shm' 2>/dev/null; chmod 600 '$hdb' 2>/dev/null; }" >/dev/null 2>&1
+      [ -s "$hdb" ] || continue
+      cand=$("$SQL3" "$hdb" "SELECT url FROM urls WHERE url LIKE '%platorelay.com/a?%' ORDER BY last_visit_time DESC LIMIT 1;" 2>/dev/null)
+      rm -f "$hdb" "$hdb-wal" "$hdb-shm" 2>/dev/null
+      has_token "$cand" && { url="$cand"; dgk "link from Chrome History (${pkg_b##*.})"; break; }
+    done
+  fi
+  # 3) last resort: Chrome's on-screen address bar (clipped; may drop the subdomain, so normalise the host)
+  if ! has_token "$url"; then
+    durl=$(ui_dump | grep -oE "([A-Za-z0-9-]+\.)*platorelay\.com[A-Za-z0-9?=&._~%/-]+" | awk '{ if(length($0)>m){m=length($0);u=$0} } END{ print u }')
+    [ -n "$durl" ] && case "$durl" in *.platorelay.com*) url="https://$durl";; *) url="https://auth.$durl";; esac
+  fi
+  [ -n "$url" ] && dgk "link(${#url}c): ${url:0:120}" || dgk "no platorelay link found"
   # kill whatever browser opened it (Chrome and the Samsung/other common ones)
   for b in com.android.chrome com.chrome.beta com.chrome.dev org.chromium.chrome com.sec.android.app.sbrowser com.opera.browser com.brave.browser; do root "am force-stop $b" >/dev/null 2>&1; done
   dgk "browser killed"
