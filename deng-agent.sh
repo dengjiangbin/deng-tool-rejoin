@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-5"
-AGENT_LABEL="v0.2.5"
+AGENT_VERSION="2026.12.08-6"
+AGENT_LABEL="v0.2.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1125,11 +1125,15 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
   if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 1; fi
-  local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=15
+  # wait mode: the clone must JOIN the game first, then Delta shows its "Get key" overlay, then OCR can see it. A
+  # cold join + Delta init takes a while, so watch up to ~3 min while the clone is alive. Non-wait takes one shot.
+  local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=30
   while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
-    [ -n "$xy" ] || [ $try -ge $tries ] && break
+    [ -n "$xy" ] && break
+    [ $try -ge $tries ] && break
+    [ "${2:-}" = wait ] && ! root "pidof '$pkg'" >/dev/null 2>&1 && { dgk "clone closed while waiting for the key overlay"; break; }
     : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6
     [ "$(fg_clone)" != "$pkg" ] && { root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }   # only if something else took the front; never drag an in-game clone to its lobby
   done
