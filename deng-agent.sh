@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.07-4"
-AGENT_LABEL="v0.1.2"
+AGENT_VERSION="2026.12.07-5"
+AGENT_LABEL="v0.1.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1027,7 +1027,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   local me shot="$BASE/.dgk.png" tsv sz xy; me=$(id -u); rm -f "$shot" 2>/dev/null
   root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
   sz=$(wc -c < "$shot" 2>/dev/null); dgk "screencap ${sz:-0}B"
-  tsv=$("$t" "$shot" stdout --psm 11 2>/dev/null)
+  tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null)
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
   xy=$(ocr_tap_getkey "$tsv")
   root "logcat -c" >/dev/null 2>&1   # clear, so the link we read is the fresh one this tap opens
@@ -1808,7 +1808,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
     echo "  foreground clone : ${_p:-<none / not a com.moons clone on top>}"
     if [ -z "$_t" ] || ! "$_t" --version >/dev/null 2>&1; then echo "  OCR              : tesseract NOT usable (run Quick Sign-in once to heal it)"; else
       rm -f "$_shot" 2>/dev/null; root "screencap -p > '$_shot' 2>/dev/null; chown $_me:$_me '$_shot' 2>/dev/null; chmod 600 '$_shot' 2>/dev/null" 2>/dev/null
-      _sz=$(wc -c < "$_shot" 2>/dev/null); _tsv=$("$_t" "$_shot" stdout --psm 11 2>/dev/null); _xy=$(ocr_tap_getkey "$_tsv")
+      _sz=$(wc -c < "$_shot" 2>/dev/null); _tsv=$("$_t" "$_shot" stdout --psm 11 tsv 2>/dev/null); _xy=$(ocr_tap_getkey "$_tsv")
       echo "  screencap bytes  : ${_sz:-0}"
       echo "  Get key found    : $([ -n "$_xy" ] && echo "YES @ ${_xy// /,}" || echo 'no')"
       echo "  OCR words        : $(printf '%s' "$_tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-500)"
