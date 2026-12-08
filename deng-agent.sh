@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-5"
-AGENT_LABEL="v0.4.5"
+AGENT_VERSION="2026.12.09-6"
+AGENT_LABEL="v0.4.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -226,8 +226,8 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s,"autokey":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)" "$(cfg_num AUTOKEY 1)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -788,7 +788,10 @@ kw_set(){ local kv k t="$KW.$$.$RANDOM"; cp "$KW" "$t" 2>/dev/null || : > "$t"
   for kv in "$@"; do k=${kv%%=*}; sed -i "/^$k=/d" "$t" 2>/dev/null; printf '%s\n' "$kv" >> "$t"; done; mv -f "$t" "$KW"; }
 kwlog(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$KWLOG"
   [ "$(wc -l < "$KWLOG" 2>/dev/null || echo 0)" -gt 300 ] && { tail -200 "$KWLOG" > "$KWLOG.t" && mv -f "$KWLOG.t" "$KWLOG"; }; true; }
-kw_unit(){ local p o=''; for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) o+="$p ";; esac; done; printf '%s' "${o% }"; }
+# Auto bypass Delta key (Settings, on by default). Off = the key watcher has no clones to manage: nothing is held, no
+# probe goes first, no Get-key runs by itself — every clone opens straight away, the way it did before auto bypass.
+autokey_on(){ [ "$(cfg_num AUTOKEY 1)" = 1 ]; }
+kw_unit(){ autokey_on || return 0; local p o=''; for p in "${APPS[@]}"; do case "${EXE[$p]:-}" in delta|sdelta) o+="$p ";; esac; done; printf '%s' "${o% }"; }
 kw_alive(){ root "pidof '$1'" >/dev/null 2>&1; }
 # hold exactly the given clones; every other clone is released
 kw_holds(){ local want=" $* " p f; mkdir -p "$HOLDD" 2>/dev/null
@@ -1141,7 +1144,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 300; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
-                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1
+                  # Auto bypass Delta key switched off: let go of every clone the key check was holding back, right away
+                  autokey_on || { rm -f "$HOLDD"/* "$BASE/.dgkpause"/* 2>/dev/null; kw_set phase=ok; }
                   # low memory mode: write the new choice into every clone now (their script reads it every 5 s)
                   [ -f "$TOOL" ] && timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1
                   # Auto Start needs DENG to open with Termux: make sure that is on as well
@@ -1544,6 +1549,7 @@ fg_clone(){ local line
 # count how many independent Delta-key markers uiautomator can see in the dump
 delta_hits(){ printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l; }
 delta_watch(){ local p now xml sz hits; now=$(date +%s)
+  autokey_on || return 0   # Auto bypass Delta key is off: never fetch a Get-key link by itself
   dgk_busy && { dw_trace "skip: a Get-key is already running"; return 0; }
   p=$(fg_clone)
   if [ -z "$p" ] || ! allowed "$p"; then dw_trace "fg=none (no clone on top)"; return 0; fi
