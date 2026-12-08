@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-16"
-AGENT_LABEL="v0.2.16"
+AGENT_VERSION="2026.12.08-17"
+AGENT_LABEL="v0.2.17"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -921,10 +921,7 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
     if [ "$R" -lt 1 ] || [ $age -ge 600 ]; then
       kw_set restarts=$((R+1)) opened="$now" gk=0; kwlog "${P##*.}: $((age/60)) min with no heartbeat and no key screen -> reopening it (try $((R+1)))"
       ( kw_open "$P" ) >/dev/null 2>&1 & return 0; fi
-    o=$(kw_get mailed); [[ "$o" =~ ^[0-9]+$ ]] || o=0
-    if [ $((now - o)) -ge 3600 ]; then kw_set mailed="$now"; read -r vt v rest < "$KWL" 2>/dev/null
-      api POST /api/device/getkey-fail "$(jq -nc --arg pkg "$P" --argjson tries "$((R+1))" --arg ocr "${rest:-}" '{pkg:$pkg,tries:$tries,ocr:$ocr,why:"noscreen"}')" >/dev/null 2>&1
-      kwlog "mailed the owner: ${P##*.} reached neither the game nor the key screen"; fi
+    # no owner mail on stuck: the watcher auto-recovers via the reopen tries above; the report was just noise
   fi
   [ $age -ge 20 ] && kw_look_bg "$P"
   return 0; }
