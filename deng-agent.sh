@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-2"
-AGENT_LABEL="v0.4.2"
+AGENT_VERSION="2026.12.09-3"
+AGENT_LABEL="v0.4.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1326,8 +1326,8 @@ clip_clear(){ root "service call clipboard 2 s16 com.android.shell i32 0" >/dev/
 APKD="$BASE/apk"
 # returns 3 when the user pressed Cancel on the website (the server answers {cancel:true})
 # APK_FI / APK_FS / APK_FM (when set) say which file this is about and where it stands: dl, in, ok, bad (+ why)
-apk_say(){ api POST /api/device/apk-progress "$(jq -nc --argjson job "$1" --arg st "$2" --argjson pct "${3:-0}" --arg msg "${4:-}" --arg fi "${APK_FI:-}" --arg fs "${APK_FS:-}" --arg fm "${APK_FM:-}" \
-    '{job:$job,state:$st,pct:$pct,msg:$msg} + (if $fi != "" then {fi:($fi|tonumber),fs:$fs,fmsg:$fm} else {} end)')" >/dev/null 2>&1
+apk_say(){ api POST /api/device/apk-progress "$(jq -nc --argjson job "$1" --arg st "$2" --argjson pct "${3:-0}" --arg msg "${4:-}" --arg fi "${APK_FI:-}" --arg fs "${APK_FS:-}" --arg fm "${APK_FM:-}" --arg fp "${APK_FP:-}" \
+    '{job:$job,state:$st,pct:$pct,msg:$msg} + (if $fi != "" then {fi:($fi|tonumber),fs:$fs,fmsg:$fm,fpkg:$fp} else {} end)')" >/dev/null 2>&1
   [[ "$RESP" == *'"cancel":true'* ]] && return 3; return 0; }
 apk_fbad(){ APK_FS=bad APK_FM="${why#"$name: "}"; apk_say "$job" downloading 0 "$name"; true; }   # this file failed; the next one goes on
 apk_get(){ # apk_get JOB FILE SIZE NAME curl-args... URL -> 0 when FILE is an APK (zip), progress reported while it runs
@@ -1340,7 +1340,7 @@ apk_get(){ # apk_get JOB FILE SIZE NAME curl-args... URL -> 0 when FILE is an AP
       last=$(date +%s); fi
   done
   wait "$pid" && [ "$(head -c 2 "$f" 2>/dev/null)" = PK ]; }
-apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0 why='' w=0 rc cancel=0
+apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0 why='' w=0 rc cancel=0 un
   job=$(jq -r '.job // empty' <<<"$pl"); [[ "$job" =~ ^[0-9]+$ ]] || return 1
   mkdir -p "$APKD"
   while ! mkdir "$APKD/.lock" 2>/dev/null; do   # one install at a time; a lock older than 2 h is from a run that died
@@ -1357,7 +1357,7 @@ apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0
     # room for the download, the copy Android reads and the installed app: about 3x the APK, plus a margin
     free=$(df -k "$APKD" 2>/dev/null | awk 'NR==2{print $4}'); need=$(( size * 3 / 1024 + 102400 ))
     if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt "$need" ]; then bad=$((bad+1)); why="$name: not enough free space on the cloud phone (needs about $(( need / 1024 )) MB, $(( free / 1024 )) MB free)"; apk_fbad; continue; fi
-    f="$APKD/$job.$i.apk"; APK_FS=dl APK_FM=''
+    f="$APKD/$job.$i.apk"; APK_FS=dl APK_FM='' APK_FP=''
     local -a ca=(); [ -n "$auth" ] && ca=(-H "Authorization: Bearer $auth"); [[ -n "$auth" && "$url" == https://*gofile.io/* ]] && ca+=(-b "accountToken=$auth")
     apk_get "$job" "$f" "$size" "$name" "${ca[@]}" "$url"; rc=$?
     [ $rc = 3 ] && { cancel=1; break; }
@@ -1370,9 +1370,12 @@ apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0
     fi
     APK_FS=in; apk_say "$job" installing 100 "$name" || { rm -f "$f"; cancel=1; break; }
     t="/data/local/tmp/deng_apk_${job}_$i.apk"
+    un=$(jq -r ".items[$i].uninstall // empty" <<<"$pl")
+    [[ "$un" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$ ]] && root "pm uninstall '$un'" >/dev/null 2>&1
     out=$(root "cp '$f' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1); rm -f "$f"
     if grep -q '^Success' <<<"$out"; then ok=$((ok+1)); APK_FS=ok; apk_say "$job" installing 100 "$name" || { cancel=1; break; }
-    else bad=$((bad+1)); out=$(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)
+    else bad=$((bad+1)); APK_FP=$(grep -oE '[Pp]ackage [A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+' <<<"$out" | head -1 | awk '{print $2}')
+      out=$(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)
       case "$out" in
         INSTALL_FAILED_UPDATE_INCOMPATIBLE) why="$name: an app with the same name but a different signature is installed — uninstall it first";;
         INSTALL_FAILED_INSUFFICIENT_STORAGE) why="$name: not enough free space on the cloud phone";;
