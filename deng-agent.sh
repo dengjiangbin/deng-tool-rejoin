@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-18"
-AGENT_LABEL="v0.3.8"
+AGENT_VERSION="2026.12.08-19"
+AGENT_LABEL="v0.3.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1121,6 +1121,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     quick_api) quick_api "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     cookie_refresh) cookie_refresh "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
+    install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
     ticket_launch) ticket_launch "$(jq -r '.pkg // empty' <<<"$pl")" "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
     start_clone) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
@@ -1318,6 +1319,59 @@ clip_get(){ local c raw u
     [ -n "$u" ] && { printf '%s' "$u"; return 0; }
   done; return 1; }
 clip_clear(){ root "service call clipboard 2 s16 com.android.shell i32 0" >/dev/null 2>&1; true; }
+# ================= Download (website: Configuration › Download) =================
+# The website sends {job, items:[{name,url,auth,size}]}. Each APK is downloaded (Gofile's token goes along; if Gofile
+# refuses this phone, the server streams that same Gofile file instead), checked to really be an APK, installed with
+# root (-r replace, -d allow an older version, -g grant every permission) and deleted again. One install at a time.
+APKD="$BASE/apk"
+apk_say(){ api POST /api/device/apk-progress "$(jq -nc --argjson job "$1" --arg st "$2" --argjson pct "${3:-0}" --arg msg "${4:-}" '{job:$job,state:$st,pct:$pct,msg:$msg}')" >/dev/null 2>&1; }
+apk_get(){ # apk_get JOB FILE SIZE NAME curl-args... URL -> 0 when FILE is an APK (zip), progress reported while it runs
+  local job="$1" f="$2" size="$3" name="$4" pid cur pct last=0; shift 4; rm -f "$f"
+  curl -L -sS --connect-timeout 20 -m 3600 -A 'Mozilla/5.0' -o "$f" "$@" 2>/dev/null & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do sleep 3
+    if [ $(( $(date +%s) - last )) -ge 6 ]; then cur=$(stat -c %s "$f" 2>/dev/null || echo 0); pct=0
+      [ "$size" -gt 0 ] && { pct=$(( cur * 100 / size )); [ $pct -gt 99 ] && pct=99; }
+      apk_say "$job" downloading "$pct" "$name ($(( cur / 1048576 )) MB)"; last=$(date +%s); fi
+  done
+  wait "$pid" && [ "$(head -c 2 "$f" 2>/dev/null)" = PK ]; }
+apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0 why='' w=0
+  job=$(jq -r '.job // empty' <<<"$pl"); [[ "$job" =~ ^[0-9]+$ ]] || return 1
+  mkdir -p "$APKD"
+  while ! mkdir "$APKD/.lock" 2>/dev/null; do   # one install at a time; a lock older than 2 h is from a run that died
+    [ -n "$(find "$APKD/.lock" -maxdepth 0 -mmin +120 2>/dev/null)" ] && rmdir "$APKD/.lock" 2>/dev/null
+    [ $w = 0 ] && apk_say "$job" downloading 0 "Waiting for the install before it"; w=1; sleep 5; done
+  n=$(jq -r '.items | length' <<<"$pl" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  for ((i = 0; i < n; i++)); do
+    name=$(jq -r ".items[$i].name // \"app.apk\"" <<<"$pl" | tr -cd 'A-Za-z0-9._ ()+[]-' | cut -c1-80); [ -n "$name" ] || name=app.apk
+    url=$(jq -r ".items[$i].url // empty" <<<"$pl"); auth=$(jq -r ".items[$i].auth // empty" <<<"$pl"); size=$(jq -r ".items[$i].size // 0" <<<"$pl")
+    [[ "$url" =~ ^https?://[^[:space:]\"\'\`\\]+$ ]] || { bad=$((bad+1)); why="$name: the link is not valid"; continue; }
+    [[ "$auth" =~ ^[A-Za-z0-9._-]*$ ]] || auth=''; [[ "$size" =~ ^[0-9]+$ ]] || size=0
+    # room for the download, the copy Android reads and the installed app: about 3x the APK, plus a margin
+    free=$(df -k "$APKD" 2>/dev/null | awk 'NR==2{print $4}'); need=$(( size * 3 / 1024 + 102400 ))
+    if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt "$need" ]; then bad=$((bad+1)); why="$name: not enough free space on the cloud phone (needs about $(( need / 1024 )) MB, $(( free / 1024 )) MB free)"; continue; fi
+    f="$APKD/$job.$i.apk"
+    local -a ca=(); [ -n "$auth" ] && ca=(-H "Authorization: Bearer $auth" -b "accountToken=$auth")
+    if ! apk_get "$job" "$f" "$size" "$name" "${ca[@]}" "$url"; then
+      if [[ "$url" == https://*gofile.io/* ]]; then   # Gofile refused this phone: let the server stream the same file
+        apk_get "$job" "$f" "$size" "$name" -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/apk-file?job=$job&i=$i" || { rm -f "$f"; bad=$((bad+1)); why="$name: download failed (Gofile refused it)"; continue; }
+      else rm -f "$f"; bad=$((bad+1)); why="$name: download failed or the link is not an APK file"; continue; fi
+    fi
+    apk_say "$job" installing 100 "$name"
+    t="/data/local/tmp/deng_apk_${job}_$i.apk"
+    out=$(root "cp '$f' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1); rm -f "$f"
+    if grep -q '^Success' <<<"$out"; then ok=$((ok+1))
+    else bad=$((bad+1)); out=$(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)
+      case "$out" in
+        INSTALL_FAILED_UPDATE_INCOMPATIBLE) why="$name: an app with the same name but a different signature is installed — uninstall it first";;
+        INSTALL_FAILED_INSUFFICIENT_STORAGE) why="$name: not enough free space on the cloud phone";;
+        INSTALL_FAILED_NO_MATCHING_ABIS) why="$name: this APK does not fit this phone (32/64-bit)";;
+        INSTALL_PARSE_FAILED*|INSTALL_FAILED_INVALID_APK) why="$name: the file is damaged or not a full APK";;
+        *) why="$name: install failed${out:+ ($out)}";;
+      esac; fi
+  done
+  rmdir "$APKD/.lock" 2>/dev/null; : > "$BASE/.rescan"   # a new package shows up in Package right away
+  if [ $bad = 0 ] && [ $ok -gt 0 ]; then apk_say "$job" done 100 "Installed $ok APK$([ $ok = 1 ] || echo s)"; say "Download: installed $ok APK(s)."
+  else apk_say "$job" failed 0 "${why:-nothing to install}$([ $ok -gt 0 ] && echo " · $ok other installed")"; say "Download: $why"; fi; }
 delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
   : > "$DGK_LOG"; dgk "start ${pkg##*.}"
   : > "$DGK_LOCK"; busy_mark "$pkg"   # per-phone Get-key lock + tell the monitor not to rejoin-count this clone while we work it
