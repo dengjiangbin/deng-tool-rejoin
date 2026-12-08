@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-3"
-AGENT_LABEL="v0.4.3"
+AGENT_VERSION="2026.12.09-4"
+AGENT_LABEL="v0.4.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2400,6 +2400,18 @@ tool_label(){ sed -n 's/^CODE616_LABEL="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/d
 # Download the newest copy: GitHub raw first, then GitHub's API (never served from a cache, so a release
 # minutes old is there too), then the website's copy. An older or equal copy is never installed.
 # $1 = GitHub url, $2 = website name, $3 = file to write, $4 = sed pattern for the version, $5 = version we have now
+# Every new agent or tool file must carry a signature made with the DENG release key (kept off GitHub). Someone who
+# gets into the GitHub account can change the files but cannot sign them, so phones refuse the change.
+RELEASE_PUB="-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXVAvY5NPXCFrPDfJLkj8TXBQxhfacEqL2xCgdSblGoU=\n-----END PUBLIC KEY-----"
+sig_ok(){ local f="$1" n="$2" s="$BASE/.sig.tmp" p="$BASE/.release.pub" u
+  command -v openssl >/dev/null 2>&1 && openssl pkeyutl -help 2>&1 | grep -q rawin || { say "Update check: openssl cannot verify signatures here; update skipped."; return 1; }
+  printf '%b\n' "$RELEASE_PUB" > "$p"
+  for u in "https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/$n.sig?t=$(date +%s)" "https://rejoin.deng.my.id/dl/$n.sig?t=$(date +%s)"; do
+    curl -fsSL -m 30 "$u" -o "$s" 2>/dev/null || continue
+    base64 -d "$s" > "$s.bin" 2>/dev/null || continue
+    if openssl pkeyutl -verify -pubin -inkey "$p" -rawin -in "$f" -sigfile "$s.bin" >/dev/null 2>&1; then rm -f "$s" "$s.bin"; return 0; fi
+  done
+  rm -f "$s" "$s.bin"; say "Refused an update to $n: its signature does not match the DENG release key."; return 1; }
 fetch_newer(){ local r u nv
   for r in 1 2; do
     for u in "$1?t=$(date +%s)" "api:$2" "https://rejoin.deng.my.id/dl/$2?t=$(date +%s)"; do
@@ -2415,7 +2427,7 @@ fetch_newer(){ local r u nv
 update_tool(){ local tmp="$BASE/.tool.new" nv ov; ov=$(tool_ver)
   fetch_newer "$TOOL_URL" code616.sh "$tmp" 's/^CODE616_VERSION="\([A-Za-z0-9._-]*\)"$/\1/p' "$ov" || return 1
   nv=$(sed -n 's/^CODE616_VERSION="\([A-Za-z0-9._-]*\)"$/\1/p' "$tmp" | head -1)
-  if [ -z "$nv" ] || ! grep -q '__C616_PACKED__' "$tmp" || ! bash -n "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  if [ -z "$nv" ] || ! grep -q '__C616_PACKED__' "$tmp" || ! bash -n "$tmp" 2>/dev/null || ! sig_ok "$tmp" code616.sh; then rm -f "$tmp"; return 1; fi
   if [ -n "$ov" ] && { [ "$nv" = "$ov" ] || [ "$(printf '%s\n%s\n' "$ov" "$nv" | sort -V | tail -1)" != "$nv" ]; }; then rm -f "$tmp"; return 1; fi
   chmod 700 "$tmp" && mv -f "$tmp" "$TOOL" && say "Tool updated to $nv"; }
 self_update(){
@@ -2424,7 +2436,7 @@ self_update(){
   local nv; nv=$(sed -n 's/^AGENT_VERSION="\([0-9.]*-[0-9]*\)"$/\1/p' "$tmp" | head -1)
   # only move forward: GitHub's cache can briefly serve an older copy
   if [ -z "$nv" ] || [ "$nv" = "$AGENT_VERSION" ] || [ "$(printf '%s\n%s\n' "$AGENT_VERSION" "$nv" | sort -V | tail -1)" != "$nv" ]; then rm -f "$tmp"; return 1; fi
-  if head -1 "$tmp" | grep -q '^#!/data/data/com.termux' && bash -n "$tmp" 2>/dev/null && ! cmp -s "$tmp" "$SELF"; then
+  if head -1 "$tmp" | grep -q '^#!/data/data/com.termux' && bash -n "$tmp" 2>/dev/null && ! cmp -s "$tmp" "$SELF" && sig_ok "$tmp" deng-agent.sh; then
     chmod 700 "$tmp" && mv -f "$tmp" "$SELF" || return 1
     say "Updating agent…"
     kill "$WORKER" 2>/dev/null; exec 3>&-; rm -f "$BASE/cmd.fifo"; trap - EXIT
