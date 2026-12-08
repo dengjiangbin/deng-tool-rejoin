@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-4"
-AGENT_LABEL="v0.4.4"
+AGENT_VERSION="2026.12.09-5"
+AGENT_LABEL="v0.4.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -815,8 +815,9 @@ kw_classify(){ printf '%s' "$1" | awk -F'\t' '
   NF>=12 && $12!="" { t=tolower($12); gsub(/[^a-z]/,"",t); if(t=="") next; n++; w[n]=t; x[n]=$7; y[n]=$8+$10/2 }
   END{ key=0; j=0; l=0
     for(i=1;i<=n;i++){ t=w[i]
-      if(t=="getkey") key=1
+      if(t=="getkey" || t=="receivekey") key=1
       if(t=="get") for(k=1;k<=n;k++) if(w[k]=="key" && x[k]>x[i] && x[k]-x[i]<400 && y[k]-y[i]<40 && y[i]-y[k]<40) key=1
+      if(t=="receive") for(k=1;k<=n;k++) if(w[k]=="key" && ((y[k]>y[i] && y[k]-y[i]<160 && x[k]-x[i]<250 && x[i]-x[k]<250) || (x[k]>x[i] && x[k]-x[i]<400 && y[k]-y[i]<40 && y[i]-y[k]<40))) key=1   # old Delta: Receive / Key
       if(t ~ /^(joining|teleporting|connecting|loading)$/) j=1
       if(t ~ /^(home|charts|discover|avatar|communities|marketplace|friends|party|search|recommended|favorites|continue)$/) l++ }
     if(key) print "key"; else if(j) print "joining"; else if(l>=3) print "lobby"; else print "other" }'; }
@@ -1297,14 +1298,17 @@ ui_tap_xy(){ local xml="$1" pat="$2" b
   [ -n "$b" ] || return 1
   local n; n=$(printf '%s' "$b" | grep -oE '[0-9]+' | tr '\n' ' '); set -- $n
   [ $# -ge 4 ] || return 1; printf '%s %s' $(( ($1+$3)/2 )) $(( ($2+$4)/2 )); }
-# From OCR tsv (cols: 7=left 8=top 9=width 10=height 12=text), find the "Get key" button and print its tap centre.
-# Prefer "get"+"key" adjacent on one row (tap the midpoint); else tap a lone "get". Never a lone "key" — that word
-# also appears in "Enter key" and "complete the key system", which are NOT the button.
+# From OCR tsv (cols: 7=left 8=top 9=width 10=height 12=text), find Delta's key button and print its tap centre.
+# New Delta: "Get key" on one row. Old Delta: "Receive Key" on two lines, "Key" right under "Receive".
+# Prefer the pair (tap the midpoint); else a lone "get"/"receive". Never a lone "key" — that word also appears in
+# "Enter key" and "complete the key system", which are NOT the button.
 ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
   NF>=12 { t=tolower($12); gsub(/[^a-z]/,"",t); cx=$7+$9/2; cy=$8+$10/2;
-    if(t=="getkey"){printf "%d %d\n",cx,cy; exit}            # OCR usually merges "Get key" into one token
-    if(t=="get"){gx=cx; gy=cy; gf=1; next}
-    if(t=="key" && gf && (cy-gy)<40 && (gy-cy)<40 && cx>gx){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit} }
+    if(t=="getkey" || t=="receivekey"){printf "%d %d\n",cx,cy; exit}   # OCR often merges the two words
+    if(t=="get" || t=="receive"){gx=cx; gy=cy; gf=1; gr=(t=="receive"); next}
+    if(t=="key" && gf){ dx=cx-gx; dy=cy-gy
+      if(!gr && dy<40 && dy>-40 && dx>0){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit}             # Get key (same row)
+      if(gr && ((dy>0 && dy<160 && dx<250 && dx>-250) || (dy<40 && dy>-40 && dx>0))){printf "%d %d\n",(gx+cx)/2,(gy+cy)/2; found=1; exit} } }   # Receive / Key (stacked or one row)
   END{ if(!found && gf) printf "%d %d\n",gx,gy }'; }
 # Delta copies the Get-key link to the clipboard when Get key is tapped. Read it with a root binder call to the clipboard
 # service (getPrimaryClip is call 3 on Android 9-10; 2/4 tried too) and decode the reply (UTF-16 text in little-endian
