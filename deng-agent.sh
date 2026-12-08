@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-15"
-AGENT_LABEL="v0.2.15"
+AGENT_VERSION="2026.12.08-16"
+AGENT_LABEL="v0.2.16"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2145,10 +2145,10 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo; echo "===== INVENTORY ====="
   # the inventory reader in the clones: is it installed, what did it last say, which files did it write
   local d; for d in "$ARX_DIR" "$SD_DIR"; do [ -n "$d" ] || continue
-    root "for x in '$d/Autoexecute' '$d/autoexec' '$d/AutoExec' '$d/Workspace' '$d/workspace'; do [ -d \"\$x\" ] && ls -la --time-style=+%m-%d_%H:%M \"\$x\" 2>/dev/null | grep -i 'deng\\|code616' | sed \"s#^#\$x: #\"; done; for f in '$d'/[Ww]orkspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status \${f##*/}: \$(head -c 300 \"\$f\")\"; done" 2>/dev/null | head -60
+    root "for x in '$d/Autoexecute' '$d/autoexec' '$d/AutoExec' '$d/Workspace' '$d/workspace'; do [ -d \"\$x\" ] && ls -la --time-style=+%m-%d_%H:%M \"\$x\" 2>/dev/null | grep -i 'deng\\|code616' | sed \"s#^#\$x: #\"; done; for f in '$d'/[Ww]orkspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status \${f##*/}: \$(head -c 1000 \"\$f\")\"; done" 2>/dev/null | head -60
   done
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] || continue
-    root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 300 \"\$f\")\"; done" 2>/dev/null | head -20
+    root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 1000 \"\$f\")\"; done" 2>/dev/null | head -20
   done
   echo; echo "===== LOGIN STORAGE (read-only; names and sizes only, never values) ====="
   # where each clone keeps its Roblox sign-in, so the Cookie bank can sign clones in later. Nothing is changed or printed from inside.
