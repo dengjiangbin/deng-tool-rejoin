@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-19"
-AGENT_LABEL="v0.3.9"
+AGENT_VERSION="2026.12.08-20"
+AGENT_LABEL="v0.4.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1344,13 +1344,15 @@ apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0
   for ((i = 0; i < n; i++)); do
     name=$(jq -r ".items[$i].name // \"app.apk\"" <<<"$pl" | tr -cd 'A-Za-z0-9._ ()+[]-' | cut -c1-80); [ -n "$name" ] || name=app.apk
     url=$(jq -r ".items[$i].url // empty" <<<"$pl"); auth=$(jq -r ".items[$i].auth // empty" <<<"$pl"); size=$(jq -r ".items[$i].size // 0" <<<"$pl")
+    # a file the user uploaded on the website: it waits on the DENG server, fetched with this phone's own login
+    [ "$(jq -r ".items[$i].via // empty" <<<"$pl")" = server ] && [[ "$url" =~ ^/api/device/apk-up\?id=[0-9a-f]{8,64}$ ]] && url="$SERVER$url&job=$job" && auth="$DEVICE_TOKEN"
     [[ "$url" =~ ^https?://[^[:space:]\"\'\`\\]+$ ]] || { bad=$((bad+1)); why="$name: the link is not valid"; continue; }
     [[ "$auth" =~ ^[A-Za-z0-9._-]*$ ]] || auth=''; [[ "$size" =~ ^[0-9]+$ ]] || size=0
     # room for the download, the copy Android reads and the installed app: about 3x the APK, plus a margin
     free=$(df -k "$APKD" 2>/dev/null | awk 'NR==2{print $4}'); need=$(( size * 3 / 1024 + 102400 ))
     if [[ "$free" =~ ^[0-9]+$ ]] && [ "$free" -lt "$need" ]; then bad=$((bad+1)); why="$name: not enough free space on the cloud phone (needs about $(( need / 1024 )) MB, $(( free / 1024 )) MB free)"; continue; fi
     f="$APKD/$job.$i.apk"
-    local -a ca=(); [ -n "$auth" ] && ca=(-H "Authorization: Bearer $auth" -b "accountToken=$auth")
+    local -a ca=(); [ -n "$auth" ] && ca=(-H "Authorization: Bearer $auth"); [[ -n "$auth" && "$url" == https://*gofile.io/* ]] && ca+=(-b "accountToken=$auth")
     if ! apk_get "$job" "$f" "$size" "$name" "${ca[@]}" "$url"; then
       if [[ "$url" == https://*gofile.io/* ]]; then   # Gofile refused this phone: let the server stream the same file
         apk_get "$job" "$f" "$size" "$name" -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/apk-file?job=$job&i=$i" || { rm -f "$f"; bad=$((bad+1)); why="$name: download failed (Gofile refused it)"; continue; }
