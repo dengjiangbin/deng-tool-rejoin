@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-14"
-AGENT_LABEL="v0.2.14"
+AGENT_VERSION="2026.12.08-15"
+AGENT_LABEL="v0.2.15"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -141,7 +141,9 @@ set_packages(){ local p n=0 asked=0 miss='' tmp="$PKGF.tmp"; mkdir -p "${PKGF%/*
 # ---------- auth ----------
 HTTP=0; RESP=""
 api(){ # api METHOD PATH [json]  -> sets globals RESP (body) and HTTP (status)
-  local m="$1" path="$2" data="${3:-}"; local -a a=(-sS -X "$m" -w '\n%{http_code}')
+  # Always time-limited: with no limit, a connection dropped on the far side without a close (server restart, cloud
+  # phone network blip) left curl waiting forever — the agent froze silently (process alive, no heartbeat, no commands).
+  local m="$1" path="$2" data="${3:-}"; local -a a=(-sS --connect-timeout 15 -m 60 -X "$m" -w '\n%{http_code}')
   [ -n "$DEVICE_TOKEN" ] && a+=(-H "Authorization: Bearer $DEVICE_TOKEN")
   [ -n "$data" ] && a+=(-H 'Content-Type: application/json' --data-binary "$data")
   local out; out=$(curl "${a[@]}" "$SERVER$path" 2>/dev/null) || out=$'\n000'
@@ -1151,7 +1153,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
               n=$(jq -r '.req // 0' <<<"$pl"); out="$BASE/.diag.$$"
               diag_report 2>&1 | tr -d '\r' | diag_mask | head -c 340000 > "$out"
               jq -Rs --argjson r "${n:-0}" '{req:$r,text:.}' < "$out" > "$out.json"
-              n=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$out.json" "$SERVER/api/device/logs" 2>/dev/null)
+              n=$(curl -sS --connect-timeout 15 -m 120 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$out.json" "$SERVER/api/device/logs" 2>/dev/null)
               p=$(wc -c < "$out" 2>/dev/null); rm -f "$out" "$out.json"
               if [ "$n" = 200 ]; then echo "report sent (${p:-0} bytes)"; else echo "report upload failed (HTTP ${n:-000})"; ok=0; fi;;
     *) echo "unknown action"; return 1;;
