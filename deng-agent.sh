@@ -16,7 +16,7 @@ PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
 AGENT_VERSION="2026.12.08-17"
-AGENT_LABEL="v0.2.17"
+AGENT_LABEL="v0.3.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
