@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.08-17"
-AGENT_LABEL="v0.3.7"
+AGENT_VERSION="2026.12.08-18"
+AGENT_LABEL="v0.3.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -384,7 +384,7 @@ is_full(){ local wh w h b; wh=$(full_wh) || return 1; w=${wh% *}; h=${wh#* }
 # file's owner so the game can keep writing it.
 mark_starting(){ local f="$EXT_ROOT/$1/$HB_REL" d; d="${f%/*}"
   root "[ -d '$d' ] || exit 0; if [ -f '$f' ]; then printf 'ok %s start' \$(date +%s) > '$f'; else printf 'ok %s start' \$(date +%s) > '$f' && chown \$(stat -c %u:%g '$d') '$f'; fi" >/dev/null 2>&1; }
-open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install; grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"; cc_done "$1"
+open_one(){ allowed "$1" || return 1; busy_mark "$1"; hb_install "$1"; grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"; cc_done "$1"
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; true; }
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
@@ -441,8 +441,8 @@ busy_mark(){ mkdir -p "${C616_CFG%/*}/busy" "${C616_CFG%/*}/opened" && : > "${C6
 clear_cache(){ local d="${C616_CFG%/*}/cc"; allowed "$1" || return 0; mkdir -p "$d" && : > "$d/$1"
   root "rm -rf /data/data/$1/cache/* /data/data/$1/code_cache/* /storage/emulated/0/Android/data/$1/cache/* 2>/dev/null; true" >/dev/null 2>&1
   CC_SINCE=$(date +%s); return 0; }   # the mark stays until the clone is opened again (cc_done), so the website shows it
-cc_done(){ local d="${C616_CFG%/*}/cc" w; [ -f "$d/$1" ] || return 0; w=$(( 8 - ($(date +%s) - ${CC_SINCE:-0}) )); [ $w -gt 0 ] && sleep $w; rm -f "$d/$1"; }
-rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_install
+cc_done(){ local d="${C616_CFG%/*}/cc" w; [ -f "$d/$1" ] || return 0; w=$(( 8 - ($(date +%s) - ${CC_SINCE:-0}) )); [ -f "$FULLD/$1" ] && w=0; [ $w -gt 0 ] && sleep $w; rm -f "$d/$1"; }   # the key-check probe skips the badge wait
+rejoin_one(){ allowed "$1" || return 1; local url="$2"; busy_mark "$1"; hb_install "$1"
   quiet_stop "$1"; sleep 1; clear_cache "$1"
   grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"   # Termux up first only when no other clone is open
   # open it the normal way first so it takes its grid slot (a link launch skips the window settings), then hand it the link
@@ -489,7 +489,17 @@ hb_install(){ [ -f "$TOOL" ] || return 0
     [ "$l" != "${LITE_SUM:-}" ] && { LITE_SUM=$l; timeout 60 bash "$TOOL" --lite-sync </dev/null >/dev/null 2>&1; }; return 0; fi
   local s; s=$(cksum < "$TOOL" 2>/dev/null)
   if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
-  [ "$HBC_OK" = 1 ] && timeout 120 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1; return 0; }
+  [ "$HBC_OK" = 1 ] || return 0
+  # The full re-sync decrypts the tool and rewrites every clone's scripts: seconds on a busy phone, before EVERY launch.
+  # Skip it when the tool, the settings that shape those scripts and the clone list are unchanged since a sync under
+  # 10 min ago and this clone's heartbeat script is really there. State lives in a file (callers run in subshells).
+  local fp now f='' old; now=$(date +%s); fp="$s|$(cfg_num HB 1)|$(cfg_num LITE 1)|$(cfg_num LITE3D 0)|$(cfg_num INV 1)|${APPS[*]}"
+  old=$(cat "$BASE/.hbsync" 2>/dev/null)
+  if [ -n "${1:-}" ] && [ "${old#*|}" = "$fp" ] && [[ "${old%%|*}" =~ ^[0-9]+$ ]] && [ $((now - ${old%%|*})) -lt 600 ]; then
+    case "${EXE[$1]:-}" in sdelta) f="$SD_AUTO/code616_hb.lua";; delta) f="$EXT_ROOT/$1/files/gloop/external/Autoexecute/code616_hb.lua";; esac
+    [ -n "$f" ] && root "test -s '$f'" >/dev/null 2>&1 && return 0
+  fi
+  timeout 120 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1 && printf '%s|%s' "$now" "$fp" > "$BASE/.hbsync"; return 0; }
 canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; if [ -n "${r#*|}" ]; then printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}"; else printf 'roblox://experiences/start?placeId=%s' "${r%%|*}"; fi;; esac; }
 target_url(){ canon_url "$(local_target)"; }
 # Links set per package on the website ("<pkg> <canonical target>" per line), shared with code616.
@@ -2441,7 +2451,7 @@ loop(){
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
-    if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; fi       # ~10s: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
+    if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
     if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
