@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-7"
-AGENT_LABEL="v0.4.7"
+AGENT_VERSION="2026.12.09-8"
+AGENT_LABEL="v0.4.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2072,10 +2072,49 @@ scan_scripts(){ SCRX=$(local_scripts | awk '{printf "%s\t%s\n", $1, $4}' | jq -R
 # every 30 seconds to catch edits made in the Termux menu.
 STATE="$BASE/sync.state"; REMOTE="$BASE/remote.json"; LAST_REV=-1
 md5(){ md5sum | cut -d' ' -f1; }
+# Per-package scripts (website: Script › Choose packages). They come from the website only and land only in the
+# folders of the chosen clones: an own-folder Delta clone gets it in its own Autoexecute; a clone on shared Delta or
+# Arceus X shares one folder with its siblings, so there it runs on all of them (the website says so). What was
+# written is remembered in pkgscr.state ("name<TAB>folder<TAB>md5"), so a clone that is unticked or a script that is
+# removed is cleaned up again — and only files DENG wrote are ever removed.
+PKSTATE="$BASE/pkgscr.state"
+write_pkg_scripts(){ local cfg="$1" n i j name ex body p dir f h
+  n=$(jq '(.pkg_scripts // []) | length' <<<"$cfg" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  [ "$n" = 0 ] && [ ! -s "$PKSTATE" ] && return 0
+  script_dirs >/dev/null   # exec_map + make sure every Autoexecute folder exists
+  local -A WANT=() SRC=() OLD=()
+  local pdir="$BASE/ps"; rm -rf "$pdir"; mkdir -p "$pdir"
+  for ((i=0;i<n;i++)); do name=$(jq -r ".pkg_scripts[$i].name" <<<"$cfg"); script_ok "$name" || continue
+    ex=$(jq -r ".pkg_scripts[$i].ex // empty" <<<"$cfg"); jq -j ".pkg_scripts[$i].body" <<<"$cfg" > "$pdir/$name"; h=$(md5 < "$pdir/$name")
+    while IFS= read -r p; do [ -n "$p" ] || continue
+      case "${EXE[$p]:-}" in
+        delta) [ "$ex" = arceus ] && continue; dir="$EXT_ROOT/$p/files/gloop/external/Autoexecute";;
+        sdelta) [ "$ex" = arceus ] && continue; dir="$SD_AUTO";;
+        arceus) [ "$ex" = delta ] && continue; dir="$ARX_AUTO";;
+        *) continue;; esac
+      [ -n "$dir" ] && { WANT["$name"$'\t'"$dir"]=$h; SRC["$name"$'\t'"$dir"]="$pdir/$name"; }
+    done < <(jq -r ".pkg_scripts[$i].pkgs[]? // empty" <<<"$cfg" | grep -xF -f <(printf '%s\n' "${APPS[@]}"))
+  done
+  [ -f "$PKSTATE" ] && while IFS=$'\t' read -r name dir h; do [ -n "$name" ] && OLD["$name"$'\t'"$dir"]=$h; done < "$PKSTATE"
+  # remove what DENG wrote before and is no longer wanted there
+  for f in "${!OLD[@]}"; do [ -n "${WANT[$f]:-}" ] && continue; name=${f%%$'\t'*}; dir=${f#*$'\t'}
+    script_ok "$name" && root "rm -f '$dir/$name.lua'" >/dev/null 2>&1 && say "- script $name (package)"; done
+  # write (only when the folder's copy differs)
+  : > "$PKSTATE.n"; local -A HAVE=(); local mc=''
+  for f in "${!WANT[@]}"; do name=${f%%$'\t'*}; dir=${f#*$'\t'}; mc+="md5sum '$dir/$name.lua'; "; done
+  # one root call reads every copy's checksum (this runs every 30 s): "md5  /path/name.lua"
+  [ -n "$mc" ] && while read -r h f; do [ -n "$f" ] && HAVE[$f]=$h; done < <(root "$mc" 2>/dev/null)
+  for f in "${!WANT[@]}"; do name=${f%%$'\t'*}; dir=${f#*$'\t'}
+    h=${HAVE["$dir/$name.lua"]:-}
+    if [ "$h" != "${WANT[$f]}" ]; then root "cat > '$dir/$name.lua'" < "${SRC[$f]}" >/dev/null 2>&1 && say "↓ script $name (package)"; fi
+    printf '%s\t%s\t%s\n' "$name" "$dir" "${WANT[$f]}" >> "$PKSTATE.n"; done
+  mv "$PKSTATE.n" "$PKSTATE"; }
 sync_now(){
   local cfg="$1" lt rt bt nt push='{}' name l r b
   [ -n "$cfg" ] || return 0
   write_pkg_links "$cfg"   # per-package links come from the website only
+  write_pkg_scripts "$cfg"   # per-package scripts too: they never take part in the two-way sync below
+  local -A PKN=(); while IFS= read -r name; do [ -n "$name" ] && PKN[$name]=1; done < <(jq -r '(.pkg_scripts // [])[].name' <<<"$cfg" 2>/dev/null)
   lt=$(local_target); rt=$(remote_target "$cfg"); bt=$(sed -n 's/^T //p' "$STATE" 2>/dev/null)
   if [ "$lt" = "$rt" ]; then nt=$lt
   elif [ "$lt" = "$bt" ]; then apply_target "$rt"; nt=$rt; say "↓ private link from website"
@@ -2096,6 +2135,7 @@ sync_now(){
   [ "$dsig" = "$dold" ] || dchg=1
   local -a puts=() dels=()
   for name in $(printf '%s\n' "${!L[@]}" "${!R[@]}" "${!B[@]}" | sort -u); do
+    [ -n "${PKN[$name]:-}" ] && continue   # a per-package script: handled by write_pkg_scripts
     l=${L[$name]:-}; r=${R[$name]:-}; b=${B[$name]:-}
     if [ "$l" = "$r" ]; then [ -n "$l" ] && N[$name]=$l
       # some Delta clones are missing a Delta script: copy it to them (never across Delta and Arceus X)
