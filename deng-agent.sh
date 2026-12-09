@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-3"
-AGENT_LABEL="v0.5.1"
+AGENT_VERSION="2026.12.10-4"
+AGENT_LABEL="v0.5.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -846,7 +846,8 @@ kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
   me=$(id -u); rm -f "$shot" 2>/dev/null
   root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
   tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); rm -f "$shot" 2>/dev/null
-  v=$(kw_classify "$tsv"); words=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-160)
+  v=$(kw_classify "$tsv"); [ "$v" = key ] && ocr_is_termux "$tsv" && v=other;   # our Termux menu says "Receive Key" too
+  words=$(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-160)
   # Delta's key screen: tap Get key right away, with the button position read just now (Get-key does not OCR again)
   local xy; [ "$v" = key ] && xy=$(ocr_tap_getkey "$tsv")
   if [ -n "$xy" ] && ! dgk_busy; then printf '%s keyfired %s\n' "$(date +%s)" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"
@@ -1319,6 +1320,8 @@ ui_tap_xy(){ local xml="$1" pat="$2" b
 # New Delta: "Get key" on one row. Old Delta: "Receive Key" on two lines, "Key" right under "Receive".
 # Prefer the pair (tap the midpoint); else a lone "get"/"receive". Never a lone "key" — that word also appears in
 # "Enter key" and "complete the key system", which are NOT the button.
+# OCR words of the DENG menu in Termux (it has a "Receive Key" item too) — not Delta's key screen
+ocr_is_termux(){ printf '%s' "$1" | awk -F'\t' 'NF>=12{print tolower($12)}' | tr -d '\n ' | grep -qE 'rejoin\.deng|bindkey|configuration|logout|pgup|pgdn'; }
 ocr_tap_getkey(){ printf '%s' "$1" | awk -F'\t' '
   NF>=12 { t=tolower($12); gsub(/[^a-z]/,"",t); cx=$7+$9/2; cy=$8+$10/2;
     if(t=="getkey" || t=="receivekey"){printf "%d %d\n",cx,cy; exit}   # OCR often merges the two words
@@ -1432,11 +1435,11 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   if [ -z "$cur" ] || [ "$(cat "$ccd/$pkg" 2>/dev/null)" != "$cur" ]; then
     dgk "clearing ${pkg##*.}'s cache first so Delta makes a fresh Get-key link"
     root "am force-stop '$pkg'; for d in '/data/data/$pkg/cache' '/data/data/$pkg/code_cache' '$EXT_ROOT/$pkg/cache'; do [ -d \"\$d\" ] && rm -rf \"\$d\"/* \"\$d\"/.[!.]* 2>/dev/null; done" >/dev/null 2>&1
-    sleep 1; kw_open "$pkg" >/dev/null 2>&1; sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
+    sleep 1; off_clear "$pkg"; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
     cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}'); [ -n "$cur" ] && printf '%s' "$cur" > "$ccd/$pkg"
     set -- "$pkg" wait   # the reopened clone has to load into Delta's key screen again before OCR can find the button
   fi
-  if [ "$(fg_clone)" != "$pkg" ]; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
+  if [ "$(fg_clone)" != "$pkg" ] || focus_other; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
@@ -1448,11 +1451,14 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   [ -n "$xy" ] || while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
     sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
+    # our own Termux menu also says "Receive Key": never tap it — bring the clone up and look again
+    if [ -n "$xy" ] && ocr_is_termux "$tsv"; then xy=''; [ $try -eq 1 ] && dgk "Termux is covering ${pkg##*.} -> bringing the clone to the front"
+      root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi
     [ -n "$xy" ] && break
     [ $try -ge $tries ] && break
     [ "${2:-}" = wait ] && ! root "pidof '$pkg'" >/dev/null 2>&1 && { dgk "clone closed while waiting for the key overlay"; break; }
     : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6
-    [ "$(fg_clone)" != "$pkg" ] && { root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }   # only if something else took the front; never drag an in-game clone to its lobby
+    { [ "$(fg_clone)" != "$pkg" ] || focus_other; } && { root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }   # only if something else took the front; never drag an in-game clone to its lobby
   done
   dgk "screencap ${sz:-0}B (look $try/$tries)"
   dgk "OCR words: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-240)"
