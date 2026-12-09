@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-8"
-AGENT_LABEL="v0.4.8"
+AGENT_VERSION="2026.12.09-9"
+AGENT_LABEL="v0.4.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -651,10 +651,18 @@ script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
 # where a script lives on this phone -> executor: d = Delta only, a = Arceus X only, da = both
 ex_of_groups(){ case "$1" in d) echo delta;; a) echo arceus;; *) echo '';; esac; }
 script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_srv && "$1" != deng_inv ]]; }
+# Website: Script › Scripts per package › Remove: a phone or all-phones script switched OFF for single clones.
+# PSKIPD["name<TAB>folder"]=1 for each own-folder Delta clone it is off on (shared folders cannot be split per clone).
+declare -A PSKIPD=() PSKIPN=()
+load_pskip(){ local cfg="$1" name pkg dir; PSKIPD=(); PSKIPN=(); exec_map
+  while IFS=$'\t' read -r name pkg; do [ -n "$pkg" ] && script_ok "$name" || continue
+    [ "${EXE[$pkg]:-}" = delta ] || continue; dir="$EXT_ROOT/$pkg/files/gloop/external/Autoexecute"
+    PSKIPD["$name"$'\t'"$dir"]=1; PSKIPN[$name]=$(( ${PSKIPN[$name]:-0} + 1 )); done < <(jq -r '(.pkg_skip // {}) | to_entries[] | .key as $n | .value[]? | [$n, .] | @tsv' <<<"$cfg" 2>/dev/null); }
 write_script_file(){ # name file [delta|arceus|'']   (byte-exact copy into that executor's folders)
   local name="${1%.lua}" src="$2" dir n=0
   script_ok "$name" || return 1
   while IFS= read -r dir; do [ -n "$dir" ] || continue
+    [ -n "${PSKIPD["$name"$'\t'"$dir"]:-}" ] && { root "rm -f '$dir/$name.lua'" >/dev/null 2>&1; continue; }   # switched off for this clone
     root "cat > '$dir/$name.lua'" < "$src" >/dev/null 2>&1 && n=$((n+1)); done < <(script_dirs_ex "${3:-}")
   [ "$n" -gt 0 ]
 }
@@ -2114,6 +2122,8 @@ sync_now(){
   [ -n "$cfg" ] || return 0
   write_pkg_links "$cfg"   # per-package links come from the website only
   write_pkg_scripts "$cfg"   # per-package scripts too: they never take part in the two-way sync below
+  load_pskip "$cfg"          # scripts switched off for single clones
+  local f rmc=''; for f in "${!PSKIPD[@]}"; do rmc+="rm -f '${f#*$'\t'}/${f%%$'\t'*}.lua'; "; done; [ -n "$rmc" ] && root "$rmc" >/dev/null 2>&1
   local -A PKN=(); while IFS= read -r name; do [ -n "$name" ] && PKN[$name]=1; done < <(jq -r '(.pkg_scripts // [])[].name' <<<"$cfg" 2>/dev/null)
   lt=$(local_target); rt=$(remote_target "$cfg"); bt=$(sed -n 's/^T //p' "$STATE" 2>/dev/null)
   if [ "$lt" = "$rt" ]; then nt=$lt
@@ -2139,12 +2149,13 @@ sync_now(){
     l=${L[$name]:-}; r=${R[$name]:-}; b=${B[$name]:-}
     if [ "$l" = "$r" ]; then [ -n "$l" ] && N[$name]=$l
       # some Delta clones are missing a Delta script: copy it to them (never across Delta and Arceus X)
-      if [ -n "$l" ] && [[ "${G[$name]:-}" == *d* ]] && [ "${C[$name]:-0}" -lt "$ndd" ] && [ -f "$rdir/$name" ]; then write_script_file "$name" "$rdir/$name" delta; fi
+      if [ -n "$l" ] && [[ "${G[$name]:-}" == *d* ]] && [ "${C[$name]:-0}" -lt $(( ndd - ${PSKIPN[$name]:-0} )) ] && [ -f "$rdir/$name" ]; then write_script_file "$name" "$rdir/$name" delta; fi
     elif [ "$l" = "$b" ] || { [ "$r" != "$b" ] && [ -n "$r" ]; } || { [ "$dchg" = 1 ] && [ -z "$l" ] && [ -n "$r" ]; }; then   # take the website's version
       if [ -n "$r" ]; then local wx; if [ -n "${G[$name]:-}" ]; then wx=$(ex_of_groups "${G[$name]}"); else wx=${RX[$name]:-}; fi
         write_script_file "$name" "$rdir/$name" "$wx" && N[$name]=$r; else remove_script "$name"; fi
       say "↓ script $name"
     else                                                                  # take the cloud phone's version
+      if [ -z "$l" ] && [ -n "$r" ] && [ -n "${PSKIPN[$name]:-}" ]; then N[$name]=$r; continue; fi   # off on every clone here by choice: not a delete
       if [ -n "$l" ]; then puts+=("$name"); N[$name]=$l; else dels+=("$name"); fi
       say "↑ script $name"
     fi
