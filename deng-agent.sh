@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-6"
-AGENT_LABEL="v0.4.6"
+AGENT_VERSION="2026.12.09-7"
+AGENT_LABEL="v0.4.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1477,7 +1477,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
       done
     fi
     [ ${#best} -ge 300 ] && break                                     # the full link: done
-    if [ -n "$best" ]; then [ "$firstT" = 0 ] && firstT=$try; [ $((try - firstT)) -ge 5 ] && break; fi   # short one only: ~8 s more, then take it
+    # a short form only: keep looking for the full link the whole ~30 s — a short form is never sent (it fails as an expired link)
   done; fi
   url=$best
   [ -n "$url" ] && dgk "link sources (chars): clipboard=$c_clip logcat=$c_log history=$c_hist -> took the longest, from $src"
@@ -1505,7 +1505,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # clone should wait for it. If NO link was captured (OCR missed the button, overlay not up yet), parking it would make
   # hold_sync think "a link is waiting" and stop opening ANY clone — that deadlocked the whole farm. So on a miss we do
   # NOT park: we leave the clone running to try again next cycle.
-  if has_token "$url"; then
+  if has_token "$url" && [ ${#url} -ge 300 ]; then
     off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
     dgk "clone ${pkg##*.} on standby (waiting for a new key); ${#KEEP[@]} healthy clone(s) kept farming"
     api POST /api/device/delta-link "$(jq -nc --arg pkg "$pkg" --arg url "$url" '{pkg:$pkg,url:$url}')" >/dev/null 2>&1
@@ -1515,7 +1515,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     DGKFAIL[$pkg]=0; DGK_SENT[$pkg]=$(date +%s); printf '%s' "$url" > "$BASE/.dgk.lastlink" 2>/dev/null
   elif [ -n "$url" ]; then
     rm -f "$BASE/.dgkpause/$pkg" 2>/dev/null; off_clear "$pkg"   # not a real wait: don't park
-    dgk "link INCOMPLETE (Android clipped it in the log) — not sending, left ${pkg##*.} to retry"
+    dgk "link INCOMPLETE (${#url} chars, the full one is ~500) — not sending, left ${pkg##*.} to retry"
     echo "delta getkey ${pkg##*.}: only a truncated link — not sent (see diagnostic)"
   else
     rm -f "$BASE/.dgkpause/$pkg" 2>/dev/null; off_clear "$pkg"   # no link = don't park (never deadlock the farm)
