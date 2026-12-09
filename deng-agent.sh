@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.09-9"
-AGENT_LABEL="v0.4.9"
+AGENT_VERSION="2026.12.10-1"
+AGENT_LABEL="v0.4.10"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -148,6 +148,10 @@ api(){ # api METHOD PATH [json]  -> sets globals RESP (body) and HTTP (status)
   [ -n "$data" ] && a+=(-H 'Content-Type: application/json' --data-binary "$data")
   local out; out=$(curl "${a[@]}" "$SERVER$path" 2>/dev/null) || out=$'\n000'
   HTTP=${out##*$'\n'}; RESP=${out%$'\n'*}
+  # A server restart / proxy error answers with a page that is not JSON ("error code: 502", an HTML page). Every
+  # caller feeds RESP to jq, which then printed "jq: parse error: Invalid numeric literal" into the log. Such a
+  # reply is now an empty JSON object, and a 2xx with it counts as a failed call (502) so nothing acts on it.
+  if [ -n "$RESP" ] && ! jq -e . >/dev/null 2>&1 <<<"$RESP"; then RESP='{}'; [[ "$HTTP" == 2* ]] && HTTP=502; fi
 }
 # Phone name from the device itself (root): cloud-phone ID if the provider sets one,
 # else the device name, else model; plus 4 chars of android_id so phones never collide.
