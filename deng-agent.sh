@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-2"
-AGENT_LABEL="v0.5.0"
+AGENT_VERSION="2026.12.10-3"
+AGENT_LABEL="v0.5.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1425,6 +1425,17 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # Bring the target to the front ONLY if something else is on top. A clone that is joining the game or already
   # showing Delta's overlay is on top already — re-launching it opens its Roblox HOME activity and drags it to the
   # lobby (that is exactly how a fresh clone got stuck at the lobby). So never LAUNCHER a clone that is already on top.
+  # A fresh link needs a clean cache: Delta's key screen in an app that kept its cache hands out an old ad link that the
+  # bypass refuses. So once per launch: close the clone, clear ONLY its cache (login, Delta files and farm data stay),
+  # reopen it and wait for the key screen again. The pid is remembered, so the same launch is never cleared twice.
+  local ccd="$BASE/.dgkcc" cur; mkdir -p "$ccd" 2>/dev/null; cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}')
+  if [ -z "$cur" ] || [ "$(cat "$ccd/$pkg" 2>/dev/null)" != "$cur" ]; then
+    dgk "clearing ${pkg##*.}'s cache first so Delta makes a fresh Get-key link"
+    root "am force-stop '$pkg'; for d in '/data/data/$pkg/cache' '/data/data/$pkg/code_cache' '$EXT_ROOT/$pkg/cache'; do [ -d \"\$d\" ] && rm -rf \"\$d\"/* \"\$d\"/.[!.]* 2>/dev/null; done" >/dev/null 2>&1
+    sleep 1; kw_open "$pkg" >/dev/null 2>&1; sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
+    cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}'); [ -n "$cur" ] && printf '%s' "$cur" > "$ccd/$pkg"
+    set -- "$pkg" wait   # the reopened clone has to load into Delta's key screen again before OCR can find the button
+  fi
   if [ "$(fg_clone)" != "$pkg" ]; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
