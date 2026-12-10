@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-7"
-AGENT_LABEL="v0.5.5"
+AGENT_VERSION="2026.12.10-8"
+AGENT_LABEL="v0.5.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1425,6 +1425,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     [ "$dp" = "$pkg" ] && continue
     healthy "$dp" && { KEEP+=("$dp"); dgk "keep ${dp##*.} running (healthy, still in game)"; }
   done
+  dgk "other clones checked (${#KEEP[@]} kept in game)"
   # Bring the target to the front ONLY if something else is on top. A clone that is joining the game or already
   # showing Delta's overlay is on top already — re-launching it opens its Roblox HOME activity and drags it to the
   # lobby (that is exactly how a fresh clone got stuck at the lobby). So never LAUNCHER a clone that is already on top.
@@ -1450,11 +1451,14 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     dgk "fresh launch of ${pkg##*.} — the key watcher taps Get key as soon as the key screen is back"
     rm -f "$DGK_LOCK" 2>/dev/null; echo "delta getkey ${pkg##*.}: cache cleared, reopened"; return 0
   fi
-  if [ "$(fg_clone)" != "$pkg" ] || focus_other; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
+  # "at:" = the key watcher saw the key screen on top a moment ago: tap at once (the on-top / OCR checks below hung on
+  # busy phones for minutes, and the key screen does not wait)
+  case "${2:-}" in at:*) dgk "key screen seen by the key watcher — going straight to the tap";;
+    *) if [ "$(fg_clone)" != "$pkg" ] || focus_other; then root "timeout 20 monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi;; esac
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
-  if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 1; fi
+  if [ -z "$t" ] || { [ "${2#at:}" = "${2:-}" ] && ! timeout 20 "$t" --version >/dev/null 2>&1; }; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 1; fi
   # wait mode: the clone must JOIN the game first, then Delta shows its "Get key" overlay, then OCR can see it. A
   # cold join + Delta init takes a while, so watch up to ~3 min while the clone is alive. Non-wait takes one shot.
   local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1 dl; me=$(id -u); [ "${2:-}" = wait ] && tries=30; dl=$(( $(date +%s) + 300 ))   # wait mode: at most 5 min (OCR is slow on a busy phone; 30 looks took 20+ min and blocked the key watcher)
