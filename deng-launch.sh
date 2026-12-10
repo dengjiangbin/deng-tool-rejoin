@@ -86,7 +86,12 @@ gate(){
 # Hardware ID of this cloud phone (needs root). A hash of identifiers that stay the same
 # across reboots and Termux reinstalls; the raw values never leave the device.
 deng_hwid(){
-  local idf=/data/local/.deng_hwid seed parts
+  local idf=/data/local/.deng_hwid seed parts pin
+  # same rule as the agent and the monitor: the ID this phone joined with (pinned by the server) wins. Without it the
+  # menu sent a freshly computed ID after a "replace device" (new model) and the key showed none / bind said
+  # "Run start deng once first" while the website and agent used the pinned one.
+  pin=$(su -c "cat /data/local/.deng_hwid_pin 2>/dev/null" 2>/dev/null | tr -cd 'a-f0-9' | head -c 64)
+  [ ${#pin} -eq 64 ] && { printf '%s' "$pin"; return 0; }
   seed=$(su -c "cat $idf 2>/dev/null" 2>/dev/null | tr -cd 'a-f0-9' | head -c 32)
   if [ ${#seed} -ne 32 ]; then
     seed=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
