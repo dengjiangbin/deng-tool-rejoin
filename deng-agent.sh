@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-9"
-AGENT_LABEL="v0.5.7"
+AGENT_VERSION="2026.12.10-10"
+AGENT_LABEL="v0.5.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -857,6 +857,9 @@ kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
 # look at THAT clone, not wait on the old one's link — otherwise nobody taps the new key screen.
 kw_follow(){ local p="$1" now; now=$(date +%s); [ "$(kw_get probe)" = "$p" ] && [ "$(kw_get phase)" = probe ] && return 0
   rm -f "$HOLDD/$p" "$BASE/.dgkpause/$p" 2>/dev/null; off_clear "$p"
+  # the old clone's link is dead (its bypass failed): drop its "waiting for the key" mark, or the next watcher tick sees
+  # it, goes back to waiting on that clone and the new clone is never tapped (EVO3 Dec 10: always back to litesd)
+  local q; [ ${#EXE[@]} -gt 0 ] || exec_map; for q in $(kw_unit); do [ "$q" = "$p" ] || rm -f "$BASE/.dgkpause/$q" 2>/dev/null; done
   kw_set phase=probe probe="$p" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0
   kwlog "Get-key moved to ${p##*.} -> the key watcher now looks at ${p##*.}"; }
 kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
