@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-6"
-AGENT_LABEL="v0.5.4"
+AGENT_VERSION="2026.12.10-7"
+AGENT_LABEL="v0.5.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1444,7 +1444,11 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     else dgk "no game link set for ${pkg##*.} (Private Link / place) — it may stop at the Roblox home screen"; fi
     sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
     cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}'); [ -n "$cur" ] && printf '%s' "$cur" > "$ccd/$pkg"
-    set -- "$pkg" wait   # the reopened clone has to load into Delta's key screen again before OCR can find the button
+    # hand over to the key watcher: it reads the screen every minute and, once Delta's key screen is back, calls this
+    # again with the button position ("at:") — same launch, so no second cache clear, it taps at once. (Waiting here
+    # with our own OCR loop hung on busy phones and blocked the watcher for 20+ minutes.)
+    dgk "fresh launch of ${pkg##*.} — the key watcher taps Get key as soon as the key screen is back"
+    rm -f "$DGK_LOCK" 2>/dev/null; echo "delta getkey ${pkg##*.}: cache cleared, reopened"; return 0
   fi
   if [ "$(fg_clone)" != "$pkg" ] || focus_other; then root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
@@ -1457,7 +1461,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   case "${2:-}" in at:*) xy=${2#at:}; tries=0; tsv="$KW_TSV"; dgk "Get key found by the key watcher @ ${xy// /,} — tapping it now";; esac
   [ -n "$xy" ] || while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
-    sz=$(wc -c < "$shot" 2>/dev/null); tsv=$("$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
+    sz=$(wc -c < "$shot" 2>/dev/null); tsv=$(timeout 90 "$t" "$shot" stdout --psm 11 tsv 2>/dev/null); xy=$(ocr_tap_getkey "$tsv")
     # our own Termux menu also says "Receive Key": never tap it — bring the clone up and look again
     if [ -n "$xy" ] && ocr_is_termux "$tsv"; then xy=''; [ $try -eq 1 ] && dgk "Termux is covering ${pkg##*.} -> bringing the clone to the front"
       root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi
