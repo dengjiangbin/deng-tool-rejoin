@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-8"
-AGENT_LABEL="v0.5.6"
+AGENT_VERSION="2026.12.10-9"
+AGENT_LABEL="v0.5.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -853,6 +853,12 @@ kw_look(){ local P="$1" t shot="$BASE/.kw.png" tsv v me words
   if [ -n "$xy" ] && ! dgk_busy; then printf '%s keyfired %s\n' "$(date +%s)" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"
     kwlog "Delta key screen on ${P##*.} -> Get-key at once"; KW_TSV=$tsv delta_getkey "$P" "at:$xy" >/dev/null 2>&1; return 0; fi
   printf '%s %s %s\n' "$(date +%s)" "${v:-other}" "$words" > "$KWL.t" && mv -f "$KWL.t" "$KWL"; }
+# Get-key moved to another clone (the server rotates to the next Delta clone after "Bypass failed"): the watcher must
+# look at THAT clone, not wait on the old one's link — otherwise nobody taps the new key screen.
+kw_follow(){ local p="$1" now; now=$(date +%s); [ "$(kw_get probe)" = "$p" ] && [ "$(kw_get phase)" = probe ] && return 0
+  rm -f "$HOLDD/$p" "$BASE/.dgkpause/$p" 2>/dev/null; off_clear "$p"
+  kw_set phase=probe probe="$p" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0
+  kwlog "Get-key moved to ${p##*.} -> the key watcher now looks at ${p##*.}"; }
 kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
   ( kw_look "$1" ) >/dev/null 2>&1 & echo $! > "$KWL.pid"; }
 # Stop (worker): the run is over. Every park is released (a pending link no longer holds anything), no full-screen
@@ -1448,13 +1454,17 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     # hand over to the key watcher: it reads the screen every minute and, once Delta's key screen is back, calls this
     # again with the button position ("at:") — same launch, so no second cache clear, it taps at once. (Waiting here
     # with our own OCR loop hung on busy phones and blocked the watcher for 20+ minutes.)
+    kw_follow "$pkg" 2>/dev/null
     dgk "fresh launch of ${pkg##*.} — the key watcher taps Get key as soon as the key screen is back"
     rm -f "$DGK_LOCK" 2>/dev/null; echo "delta getkey ${pkg##*.}: cache cleared, reopened"; return 0
   fi
   # "at:" = the key watcher saw the key screen on top a moment ago: tap at once (the on-top / OCR checks below hung on
   # busy phones for minutes, and the key screen does not wait)
+  # Otherwise this launch already got its fresh cache: leave the tap to the key watcher (our own on-top check + OCR
+  # loop here hung for 5+ minutes on busy phones and held the lock, so the watcher could not tap either).
   case "${2:-}" in at:*) dgk "key screen seen by the key watcher — going straight to the tap";;
-    *) if [ "$(fg_clone)" != "$pkg" ] || focus_other; then root "timeout 20 monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 3; fi;; esac
+    *) kw_follow "$pkg" 2>/dev/null; dgk "${pkg##*.} already has a fresh launch — the key watcher taps Get key when the key screen shows"
+       rm -f "$DGK_LOCK" 2>/dev/null; echo "delta getkey ${pkg##*.}: handed to the key watcher"; return 0;; esac
   # Delta draws its key overlay on a GL/canvas surface — uiautomator reads ZERO text off it (proven live). So we
   # screenshot the rendered pixels and OCR them to locate the "Get key" button, then tap its coordinates.
   local t; t=$(command -v tesseract 2>/dev/null)
