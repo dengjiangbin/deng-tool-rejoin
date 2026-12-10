@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-11"
-AGENT_LABEL="v0.5.9"
+AGENT_VERSION="2026.12.10-12"
+AGENT_LABEL="v0.6.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2111,6 +2111,25 @@ cookie_signin(){
   if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi
   echo "signed in ${pkg##*.} as $uname ($uid) [identity=$([ "$asok" = 1 ] && echo set || echo FAILED) hydration=$([ -n "$hblob" ] && echo "GOT(${#hblob}c)" || echo "none(http $hcode: ${hraw:-empty})") tmpl=${tmpl:-none}]"
 }
+# A clone still running the reader from before live updates existed (it cannot load a newer one itself) is rejoined
+# once, so it starts the new one; from then on reader updates load inside the running game. One clone at a time,
+# only Steal An Anime Pack (the game whose reader changed), only when the new reader is already on disk, and at most
+# once per reader version per clone.
+INV_RJ_AT=0
+inv_old_check(){ # pkg file tmpcopy
+  local pkg="$1" f="$2" t="$3" ver mark="$BASE/.invrj/$1" now
+  [ "$(jq -r '.game // empty' "$t" 2>/dev/null)" = stealanime ] || return 0
+  jq -r '.inv.probe // ""' "$t" 2>/dev/null | grep -q '^\[sap\]' && return 0      # already the new reader
+  ver=$(root "cat '${f%/*}/deng_inv.ver'" 2>/dev/null | tr -cd '0-9A-Za-z.-'); [ -n "$ver" ] || return 0   # new reader not installed yet
+  [ "$(cat "$mark" 2>/dev/null)" = "$ver" ] && return 0
+  now=$(date +%s); [ $((now - INV_RJ_AT)) -ge 240 ] || return 0                   # one clone at a time
+  healthy "$pkg" || return 0                                                      # only a clone that is in the game
+  INV_RJ_AT=$now; mkdir -p "$BASE/.invrj"; printf '%s' "$ver" > "$mark"
+  local url; url=$(want_url "$pkg")
+  say "${pkg##*.}: rejoining once so the new inventory reader starts"
+  if [ -n "$url" ]; then ( rj_mark "$pkg"; rejoin_one "$pkg" "$url" >/dev/null 2>&1 ) &
+  else ( root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" >/dev/null 2>&1 ) & fi
+  return 0; }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
   exec_map
@@ -2124,6 +2143,7 @@ inv_upload(){
     case "$f" in
       */deng_cat_*) jq -c '{data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv-cat "$tmp.b");;
       *) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv "$tmp.b")
+           inv_old_check "$pkg" "$f" "$tmp"
          else code=200; fi;;   # a player not on this phone: nothing to send
     esac
     rm -f "$tmp" "$tmp.b"
