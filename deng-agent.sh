@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-5"
-AGENT_LABEL="v0.5.3"
+AGENT_VERSION="2026.12.10-6"
+AGENT_LABEL="v0.5.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1453,7 +1453,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   if [ -z "$t" ] || ! "$t" --version >/dev/null 2>&1; then dgk "tesseract not usable — run Quick Sign-in once to heal OCR, then retry"; echo "OCR not ready on ${pkg##*.}"; rm -f "$DGK_LOG.last" "$DGK_LOCK" 2>/dev/null; return 1; fi
   # wait mode: the clone must JOIN the game first, then Delta shows its "Get key" overlay, then OCR can see it. A
   # cold join + Delta init takes a while, so watch up to ~3 min while the clone is alive. Non-wait takes one shot.
-  local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1; me=$(id -u); [ "${2:-}" = wait ] && tries=30
+  local me shot="$BASE/.dgk.png" tsv sz xy try=1 tries=1 dl; me=$(id -u); [ "${2:-}" = wait ] && tries=30; dl=$(( $(date +%s) + 300 ))   # wait mode: at most 5 min (OCR is slow on a busy phone; 30 looks took 20+ min and blocked the key watcher)
   case "${2:-}" in at:*) xy=${2#at:}; tries=0; tsv="$KW_TSV"; dgk "Get key found by the key watcher @ ${xy// /,} — tapping it now";; esac
   [ -n "$xy" ] || while :; do rm -f "$shot" 2>/dev/null
     root "screencap -p > '$shot' 2>/dev/null; chown $me:$me '$shot' 2>/dev/null; chmod 600 '$shot' 2>/dev/null" 2>/dev/null
@@ -1462,7 +1462,9 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
     if [ -n "$xy" ] && ocr_is_termux "$tsv"; then xy=''; [ $try -eq 1 ] && dgk "Termux is covering ${pkg##*.} -> bringing the clone to the front"
       root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi
     [ -n "$xy" ] && break
+    dgk "look $try: $(printf '%s' "$tsv" | awk -F'\t' 'NF>=12&&$12!=""{print $12}' | tr '\n' ' ' | cut -c1-90)"
     [ $try -ge $tries ] && break
+    [ "$(date +%s)" -ge "$dl" ] && { dgk "no Get key button within 5 min — giving the clone back to the key watcher"; break; }
     [ "${2:-}" = wait ] && ! root "pidof '$pkg'" >/dev/null 2>&1 && { dgk "clone closed while waiting for the key overlay"; break; }
     : > "$DGK_LOCK"; busy_mark "$pkg"; try=$((try+1)); sleep 6
     { [ "$(fg_clone)" != "$pkg" ] || focus_other; } && { root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 1; }   # only if something else took the front; never drag an in-game clone to its lobby
