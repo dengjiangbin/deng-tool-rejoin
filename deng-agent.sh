@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.10-4"
-AGENT_LABEL="v0.5.2"
+AGENT_VERSION="2026.12.10-5"
+AGENT_LABEL="v0.5.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1435,7 +1435,14 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   if [ -z "$cur" ] || [ "$(cat "$ccd/$pkg" 2>/dev/null)" != "$cur" ]; then
     dgk "clearing ${pkg##*.}'s cache first so Delta makes a fresh Get-key link"
     root "am force-stop '$pkg'; for d in '/data/data/$pkg/cache' '/data/data/$pkg/code_cache' '$EXT_ROOT/$pkg/cache'; do [ -d \"\$d\" ] && rm -rf \"\$d\"/* \"\$d\"/.[!.]* 2>/dev/null; done" >/dev/null 2>&1
-    sleep 1; off_clear "$pkg"; root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
+    # reopen it INTO THE GAME (Delta shows its key screen only in game; a plain launch stops at the Roblox home screen):
+    # launch it full screen, then hand it the game link — the same way a rejoin does, but without putting Termux up first
+    sleep 1; off_clear "$pkg"; local gu i; gu=$(want_url "$pkg")
+    root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+    for i in $(seq 1 20); do root "pidof '$pkg'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
+    if [ -n "$gu" ]; then root "am start -a android.intent.action.VIEW -d '$gu' -p '$pkg'" >/dev/null 2>&1; dgk "reopened ${pkg##*.} into the game"
+    else dgk "no game link set for ${pkg##*.} (Private Link / place) — it may stop at the Roblox home screen"; fi
+    sleep 5; : > "$DGK_LOCK"; busy_mark "$pkg"
     cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}'); [ -n "$cur" ] && printf '%s' "$cur" > "$ccd/$pkg"
     set -- "$pkg" wait   # the reopened clone has to load into Delta's key screen again before OCR can find the button
   fi
