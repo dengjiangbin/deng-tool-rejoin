@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.11-4"
-AGENT_LABEL="v0.6.4"
+AGENT_VERSION="2026.12.11-5"
+AGENT_LABEL="v0.6.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -670,8 +670,15 @@ resolve_sd() { local a
 # Which executor each clone really uses: delta (own folder), sdelta (shared /sdcard/Delta) or arceus (other shared
 # folder). The freshest heartbeat decides (each clone writes code616_hb_<user>.txt); with none yet, the folders do:
 # a non-empty own folder = Delta, else shared Delta, else the other shared executor. One root call for all clones.
+# the executor each clone's last heartbeat showed ($HOME/.code616/exe_last, shared by agent and monitor): a clone that
+# is restarting has no heartbeat for a while and must keep its executor meanwhile
+exe_rem(){ tr '\n' ' ' 2>/dev/null < "$HOME/.code616/exe_last" | tr -cd 'A-Za-z0-9._: '; }
+exe_rem_save(){ [ $# -gt 0 ] || return 0; local f="$HOME/.code616/exe_last" x p; mkdir -p "${f%/*}" 2>/dev/null
+  { for x in "$@"; do echo "$x"; done; grep -v -e '^$' $(for x in "$@"; do p=${x%%:*}; printf -- "-e ^%s: " "$p"; done) "$f" 2>/dev/null; } | head -200 > "$f.$$" && mv -f "$f.$$" "$f"; return 0; }
 EXEC_RS='mt(){ for f in "$1/Workspace/$2" "$1/workspace/$2" "$1/$2"; do [ -f "$f" ] && { stat -c %Y "$f"; return; }; done; echo 0; }
-ax=0; IF0=$IFS; IFS="|"; for a in $AX; do [ -d "$a" ] && ax=1; done; IFS=$IF0
+lt(){ n=0; for f in "$1"/Workspace/code616_hb*.txt "$1"/workspace/code616_hb*.txt; do [ -f "$f" ] && { t=$(stat -c %Y "$f"); [ "$t" -gt $n ] && n=$t; }; done; echo $n; }
+ax=0; axl=0; IF0=$IFS; IFS="|"; for a in $AX; do IFS=$IF0; [ -d "$a" ] && { ax=1; t=$(lt "$a"); [ "$t" -gt $axl ] && axl=$t; }; done; IFS=$IF0
+sdl=0; [ "$SDON" = 1 ] && sdl=$(lt "$SD")
 for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
   sep=0; [ -d "$e" ] && [ ! -L "$e" ] && [ -n "$(ls -A "$e" 2>/dev/null)" ] && sep=1
   best=; bt=0
@@ -680,15 +687,25 @@ for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
     if [ "$SDON" = 1 ]; then t=$(mt "$SD" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=sdelta; bt=$t; }; fi
     if [ $ax = 1 ]; then IFS="|"; for a in $AX; do IFS=$IF0; t=$(mt "$a" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=arceus; bt=$t; }; done; IFS=$IF0; fi
   fi
-  if [ -z "$best" ]; then if [ $sep = 1 ]; then best=delta; elif [ "$SDON" = 1 ]; then best=sdelta; elif [ $ax = 1 ]; then best=arceus; fi; fi
-  [ -n "$best" ] && echo "$p $best"
+  src=h
+  if [ -z "$best" ]; then src=g
+    # no heartbeat of this clone right now (it is restarting, its file was cleared): keep what its last heartbeat showed.
+    # (Dec 11: a phone with BOTH /sdcard/Delta and /sdcard/Arceus X saw every restarting Arceus clone as Delta, which
+    # started the Delta key check on it and threw the grid around)
+    r=; for x in $REM; do [ "${x%%:*}" = "$p" ] && r=${x#*:}; done
+    case "$r" in delta) [ $sep = 1 ] && best=delta;; sdelta) [ "$SDON" = 1 ] && best=sdelta;; arceus) [ $ax = 1 ] && best=arceus;; esac
+    if [ -z "$best" ]; then if [ $sep = 1 ]; then best=delta
+      elif [ "$SDON" = 1 ] && [ $ax = 1 ]; then if [ $axl -gt $sdl ]; then best=arceus; else best=sdelta; fi   # both shared folders: the one written to lately
+      elif [ "$SDON" = 1 ]; then best=sdelta; elif [ $ax = 1 ]; then best=arceus; fi; fi
+  fi
+  [ -n "$best" ] && echo "$p $best $src"
 done'
 declare -A EXE=()
 user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print $2; exit}' "${C616_CFG%/*}/rbx_users" 2>/dev/null); printf '%s' "$u"; }
 exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
   for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
-  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; $EXEC_RS" 2>/dev/null)
-  while read -r p e; do [ -n "$p" ] && EXE[$p]=$e; done <<< "$raw"; }
+  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
+  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
   local p ext dir owner arx=0 sdl=0
