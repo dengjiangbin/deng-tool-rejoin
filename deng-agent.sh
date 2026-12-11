@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.11-1"
-AGENT_LABEL="v0.6.1"
+AGENT_VERSION="2026.12.11-2"
+AGENT_LABEL="v0.6.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -308,7 +308,11 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
         # Running but NO heartbeat file at all. The executor has not attached (not installed, not logged in, or not
         # injecting). For the first few minutes this is normal loading (keep "joining"); after 5 minutes with zero game
         # signal the clone is stuck, so show Disconnected instead of a hopeful "Joining" that never becomes In game.
-        [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc
+        # A clone with NO executor DENG knows (no Delta / Arceus X folder) can never write a heartbeat, so a missing one
+        # says nothing about the game: it is shown by its process, like with the heartbeat off (users saw "Disconnected"
+        # on com.roblox.* clones that were playing fine with an executor DENG does not support).
+        if [ -z "${EXE[$pkg]:-}" ]; then st=ingame
+        else [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc; fi
       fi
     fi
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
@@ -2243,7 +2247,11 @@ sync_now(){
   while read -r name b; do [ -n "$name" ] && B[$name]=$b; done < <(sed -n 's/^S //p' "$STATE" 2>/dev/null)
   # which script folders exist now vs at the last sync: after clones were added/removed, a script that is on the
   # website but on none of the current clones must be COPIED to them, not read as "deleted on the phone"
-  local dsig dold dchg=0; dsig=$(script_dirs | sort | md5); dold=$(sed -n 's/^D //p' "$STATE" 2>/dev/null)
+  local dsig dold dchg=0 sdl; sdl=$(script_dirs); dsig=$(sort <<<"$sdl" | md5); dold=$(sed -n 's/^D //p' "$STATE" 2>/dev/null)
+  # no executor folder on this phone: nowhere to put a script, so nothing is compared (before, it wrote "↓ script prem"
+  # every minute and nothing landed); the scripts are copied once a Delta / Arceus X folder is there
+  if [ -z "$sdl" ]; then L=(); R=(); B=(); [ -f "$BASE/.noexec_said" ] || { say "No Delta or Arceus X folder on this phone: scripts are copied once one is there"; : > "$BASE/.noexec_said"; }
+  else rm -f "$BASE/.noexec_said"; fi
   [ "$dsig" = "$dold" ] || dchg=1
   local -a puts=() dels=()
   for name in $(printf '%s\n' "${!L[@]}" "${!R[@]}" "${!B[@]}" | sort -u); do
