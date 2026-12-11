@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.11-2"
-AGENT_LABEL="v0.6.2"
+AGENT_VERSION="2026.12.11-3"
+AGENT_LABEL="v0.6.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -259,17 +259,20 @@ probe_status(){
   # Delta keeps the heartbeat inside each clone; Arceus X clones share one folder, so each writes code616_hb_<user>.txt there.
   local rs one='' u
   rs='BT=$(sed -n "s/^btime //p" /proc/stat)
-one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdepth 1 -iname "$N" 2>/dev/null | head -1); r=0; o=-; k=-; s=-
+one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace" "$a/workspace" -maxdepth 1 -iname "$N" 2>/dev/null; done | while IFS= read -r x; do echo "$(stat -c %Y "$x") $x"; done | sort -rn | head -1 | cut -d" " -f2-); r=0; o=-; k=-; s=-
   i=$(pidof $P 2>/dev/null | cut -d" " -f1)
   [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null)
     t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
   if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 60 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
-  local sdir
+  local sdir; local -A NOHB=()
   for pkg in "${APPS[@]}"; do u=$(user_of "$pkg"); sdir=''
-    case "${EXE[$pkg]:-}" in arceus) sdir=$ARX_DIR;; sdelta) sdir=$SD_DIR;; esac   # shared folders: one file per Roblox user
+    # shared folders: one file per Roblox user. Arceus X: every folder it has (one shared, or one per clone)
+    case "${EXE[$pkg]:-}" in arceus) sdir=${ARX_LIST:-$ARX_DIR};; sdelta) sdir=$SD_DIR;; esac
     if [ -n "$sdir" ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$sdir' N=code616_hb_$u.txt; one
 "
+    elif [ -n "$sdir" ] && [ "${EXE[$pkg]}" = arceus ] && [ "$ARX_N" -gt 1 ]; then NOHB[$pkg]=1; one+="P=$pkg F=/nonexistent A= N=; one
+"   # several Arceus folders and no user name yet: no way to tell which heartbeat is this clone's, so none is used
     elif [ -n "$sdir" ]; then one+="P=$pkg F= A='$sdir' N=code616_hb.txt; one
 "   # username unknown: the shared file (exact when one clone uses that folder)
     else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
@@ -311,7 +314,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(find "$A" "$A/Workspace" "$A/workspace" -maxdept
         # A clone with NO executor DENG knows (no Delta / Arceus X folder) can never write a heartbeat, so a missing one
         # says nothing about the game: it is shown by its process, like with the heartbeat off (users saw "Disconnected"
         # on com.roblox.* clones that were playing fine with an executor DENG does not support).
-        if [ -z "${EXE[$pkg]:-}" ]; then st=ingame
+        if [ -z "${EXE[$pkg]:-}" ] || [ -n "${NOHB[$pkg]:-}" ]; then st=ingame
         else [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc; fi
       fi
     fi
@@ -625,12 +628,35 @@ ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/
 # name is shown on the sticker and its own Autoexec folder gets the heartbeat. Delta is handled on its own: per clone
 # (gloop/external) or shared (/sdcard/Delta, "Delta Shared"), which both count as Delta for keys and scripts. Order = how DENG prefers them when several exist.
 SX_FOLDERS='"Arceus X" Fluxus Hydrogen Codex Cryptic Evon Krnl Trigon Vega Solara Wave Swift Nihon Electron Potassium'
-resolve_sx(){ local f a
-  f=$(root "for d in $SX_FOLDERS; do [ -d \"/storage/emulated/0/\$d\" ] && { printf '%s\n' \"\$d\"; break; }; done" 2>/dev/null | head -1)
-  if [ -n "$f" ]; then ARX_DIR="/storage/emulated/0/$f"; ARX_NAME="$f"
-    a=$(root "find '$ARX_DIR' -maxdepth 1 -type d -iname 'autoexec*' 2>/dev/null | head -1" 2>/dev/null)
-    ARX_AUTO="${a:-$ARX_DIR/Autoexec}"
-  else ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"; fi; }
+# Per-clone executor folders: some Arceus X builds give EVERY clone its own /sdcard folder (ArceusNodeXClone001,
+# ArceusNodeXClone002, ... each with its own Autoexec + Workspace) instead of one shared folder. Any /sdcard folder
+# named *Clone<number>* holding an Autoexec folder counts. They all work like the shared folder: the heartbeat goes into
+# every Autoexec, and each clone writes code616_hb_<user>.txt into its own folder, so the user name finds the clone's
+# folder with no guessing. ARX_LIST = every such folder (shared one first), '|' between them ("Arceus X" has a space).
+ARX_LIST=''; ARX_AUTOS=''; ARX_N=0
+SX_RS='for d in $SXF; do D="/storage/emulated/0/$d"; [ -d "$D" ] && { a=$(find "$D" -maxdepth 1 -type d -iname "autoexec*" 2>/dev/null | head -1); printf "S|%s|%s\n" "$D" "${a:-$D/Autoexec}"; break; }; done
+for D in /storage/emulated/0/*[Cc]lone[0-9]*; do [ -d "$D" ] && [ ! -L "$D" ] || continue; a=$(find "$D" -maxdepth 1 -type d -iname "autoexec*" 2>/dev/null | head -1); [ -n "$a" ] && printf "M|%s|%s\n" "$D" "$a"; done'
+resolve_sx(){ local raw k d a s=0 n
+  ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"; ARX_LIST=''; ARX_AUTOS=''; ARX_N=0
+  raw=$(root "SXF='$SX_FOLDERS'; eval \"set -- \$SXF\"; SXF=''; for x in \"\$@\"; do SXF=\"\$SXF\${SXF:+|}\$x\"; done; IFS='|'; $SX_RS" 2>/dev/null)
+  while IFS='|' read -r k d a; do [ -n "$d" ] && [ -n "$a" ] || continue
+    case "$k" in S) s=1; ARX_DIR=$d; ARX_NAME=${d##*/}; ARX_AUTO=$a;;
+      M) if [ $s = 0 ] && [ $ARX_N = 0 ]; then ARX_DIR=$d; ARX_AUTO=$a; n=${d##*/}
+           case "$n" in [Aa]rceus*) ARX_NAME='Arceus X';; *) n=${n%%[Cc]lone*}; ARX_NAME=${n:-Executor};; esac; fi;;
+      *) continue;; esac
+    ARX_LIST+="${ARX_LIST:+|}$d"; ARX_AUTOS+="$a"$'\n'; ARX_N=$((ARX_N+1))
+  done <<< "$raw"; return 0; }
+arx_autos(){ printf '%s' "$ARX_AUTOS"; }
+arx_dirs(){ local IFS='|' d; for d in $ARX_LIST; do printf '%s\n' "$d"; done; }
+is_arx_auto(){ grep -qxF -- "$1" <<<"$ARX_AUTOS"; }
+# the Autoexec folder of ONE Arceus clone: the shared one, or (per-clone folders) the folder its own heartbeat
+# code616_hb_<user>.txt is in. Empty while that is not known yet (never a guess: a per-package script would run elsewhere).
+arx_auto_of(){ local u d f
+  [ "$ARX_N" -le 1 ] && { printf '%s' "$ARX_AUTO"; return; }
+  u=$(user_of "$1"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || return 0
+  f=$(root "X='$ARX_LIST'; IFS='|'; for a in \$X; do find \"\$a\" \"\$a/Workspace\" \"\$a/workspace\" -maxdepth 1 -iname 'code616_hb_$u.txt' 2>/dev/null; done | while IFS= read -r x; do echo \"\$(stat -c %Y \"\$x\") \$x\"; done | sort -rn | head -1 | cut -d' ' -f2-" 2>/dev/null)
+  [ -n "$f" ] || return 0
+  while IFS= read -r d; do case "$f" in "$d"/*) paste -d'|' <(arx_dirs) <(arx_autos) | awk -F'|' -v d="$d" '$1==d{print $2; exit}'; return;; esac; done < <(arx_dirs); }
 # Shared Delta: some Delta builds keep ONE folder on the phone for every clone, /sdcard/Delta, with the same
 # inside as a per-clone Delta (Autoexecute, Workspace, Internals). It counts as real only when Delta itself made
 # Autoexecute or Workspace there (the Delta Key menu's shared cache creates just Internals/Cache, which is not proof).
@@ -643,14 +669,14 @@ resolve_sd() { local a
 # folder). The freshest heartbeat decides (each clone writes code616_hb_<user>.txt); with none yet, the folders do:
 # a non-empty own folder = Delta, else shared Delta, else the other shared executor. One root call for all clones.
 EXEC_RS='mt(){ for f in "$1/Workspace/$2" "$1/workspace/$2" "$1/$2"; do [ -f "$f" ] && { stat -c %Y "$f"; return; }; done; echo 0; }
-ax=0; [ -d "$AX" ] && ax=1
+ax=0; IF0=$IFS; IFS="|"; for a in $AX; do [ -d "$a" ] && ax=1; done; IFS=$IF0
 for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
   sep=0; [ -d "$e" ] && [ ! -L "$e" ] && [ -n "$(ls -A "$e" 2>/dev/null)" ] && sep=1
   best=; bt=0
   if [ $sep = 1 ]; then t=$(mt "$e" code616_hb.txt); [ "$t" -gt $bt ] && { best=delta; bt=$t; }; fi
   if [ "$u" != - ]; then
     if [ "$SDON" = 1 ]; then t=$(mt "$SD" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=sdelta; bt=$t; }; fi
-    if [ $ax = 1 ]; then t=$(mt "$AX" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=arceus; bt=$t; }; fi
+    if [ $ax = 1 ]; then IFS="|"; for a in $AX; do IFS=$IF0; t=$(mt "$a" "code616_hb_$u.txt"); [ "$t" -gt $bt ] && { best=arceus; bt=$t; }; done; IFS=$IF0; fi
   fi
   if [ -z "$best" ]; then if [ $sep = 1 ]; then best=delta; elif [ "$SDON" = 1 ]; then best=sdelta; elif [ $ax = 1 ]; then best=arceus; fi; fi
   [ -n "$best" ] && echo "$p $best"
@@ -659,7 +685,7 @@ declare -A EXE=()
 user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print $2; exit}' "${C616_CFG%/*}/rbx_users" 2>/dev/null); printf '%s' "$u"; }
 exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
   for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
-  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='$ARX_DIR'; EXT='$EXT_ROOT'; PAIRS='$pairs'; $EXEC_RS" 2>/dev/null)
+  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; $EXEC_RS" 2>/dev/null)
   while read -r p e; do [ -n "$p" ] && EXE[$p]=$e; done <<< "$raw"; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
@@ -674,10 +700,11 @@ script_dirs(){ # prints every script folder: one per own-folder Delta clone, the
     fi
   done
   [ "$sdl" = 1 ] && root "test -d '$SD_AUTO' || mkdir '$SD_AUTO'" >/dev/null 2>&1 && printf '%s\n' "$SD_AUTO"
-  [ "$arx" = 1 ] && root "test -d '$ARX_AUTO' || mkdir '$ARX_AUTO'" >/dev/null 2>&1 && printf '%s\n' "$ARX_AUTO"
+  if [ "$arx" = 1 ]; then local a; while IFS= read -r a; do [ -n "$a" ] && root "test -d '$a' || mkdir '$a'" >/dev/null 2>&1 && printf '%s\n' "$a"; done < <(arx_autos)
+    [ "$ARX_N" = 0 ] && root "test -d '$ARX_AUTO' || mkdir '$ARX_AUTO'" >/dev/null 2>&1 && printf '%s\n' "$ARX_AUTO"; fi
   return 0; }
 script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
-    case "${1:-}" in delta) [ "$d" = "$ARX_AUTO" ] || printf '%s\n' "$d";; arceus) [ "$d" = "$ARX_AUTO" ] && printf '%s\n' "$d";; *) printf '%s\n' "$d";; esac
+    case "${1:-}" in delta) { [ "$d" = "$ARX_AUTO" ] || is_arx_auto "$d"; } || printf '%s\n' "$d";; arceus) { [ "$d" = "$ARX_AUTO" ] || is_arx_auto "$d"; } && printf '%s\n' "$d";; *) printf '%s\n' "$d";; esac
   done < <(script_dirs); }
 # where a script lives on this phone -> executor: d = Delta only, a = Arceus X only, da = both
 ex_of_groups(){ case "$1" in d) echo delta;; a) echo arceus;; *) echo '';; esac; }
@@ -702,7 +729,7 @@ remove_script(){ local name="${1%.lua}" dir; script_ok "$name" || return 1
   while IFS= read -r dir; do [ -n "$dir" ] && root "rm -f '$dir/$name.lua'" >/dev/null 2>&1; done < <(script_dirs); true; }
 # "name md5" for every script on this cloud phone (union of all clones).
 local_scripts(){ local cmd='' d t   # each folder quoted on its own: "Arceus X" has a space in it
-  while IFS= read -r d; do [ -n "$d" ] || continue; t=d; [ "$d" = "$ARX_AUTO" ] && t=a
+  while IFS= read -r d; do [ -n "$d" ] || continue; t=d; { [ "$d" = "$ARX_AUTO" ] || is_arx_auto "$d"; } && t=a
     cmd+="(cd '$d' && md5sum *.lua | sed 's/^/$t /') 2>/dev/null; "; done < <(script_dirs); [ -n "$cmd" ] || return 0
   root "$cmd" 2>/dev/null \
     | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_srv"||f=="deng_inv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
@@ -1294,7 +1321,7 @@ remove_reporter(){ local dir cmd='' p
     cmd+="rm -f '$dir/deng_srv.lua' '${dir%/*}/Workspace/deng_srv.txt' '${dir%/*}/workspace/deng_srv.txt' '$dir/deng_heartbeat.lua'; "; done < <(script_dirs)
   for p in "${APPS[@]}"; do
     cmd+="rm -f '/data/data/$p/files/autoexec/deng_heartbeat.lua' '/data/data/$p/files/workspace/autoexec/deng_heartbeat.lua' '$EXT_ROOT/$p/files/gloop/external/Autoexecute/deng_srv.lua' '$EXT_ROOT/$p/files/gloop/external/Workspace/deng_srv.txt'; "; done
-  local sx; for sx in "$ARX_AUTO" "$SD_AUTO"; do cmd+="rm -f '$sx/deng_srv.lua' '$sx/deng_heartbeat.lua' '${sx%/*}/Workspace/deng_srv.txt' '${sx%/*}/workspace/deng_srv.txt'; "; done
+  local sx; while IFS= read -r sx; do [ -n "$sx" ] || continue; cmd+="rm -f '$sx/deng_srv.lua' '$sx/deng_heartbeat.lua' '${sx%/*}/Workspace/deng_srv.txt' '${sx%/*}/workspace/deng_srv.txt'; "; done < <(printf '%s\n' "$ARX_AUTO" "$SD_AUTO"; arx_autos)
   [ -n "$cmd" ] && root "$cmd" >/dev/null 2>&1; return 0; }
 # ---------- inventory (website Inventory menu) ----------
 # deng_inv.lua (installed by the Termux tool) writes deng_inv_<user>.json and deng_cat_<game>.json into the executor
@@ -2162,7 +2189,7 @@ inv_upload(){
   exec_map
   local cmd='' d p line mt f tmp="$BASE/.inv.$$" pkg code
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json 2>/dev/null; "; done
-  for d in "$SD_DIR" "$ARX_DIR"; do cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json 2>/dev/null; done; "; done
+  while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
   while IFS= read -r line; do
     mt=${line%%|*}; f=${line#*|}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
     [ "${INV_SEEN[$f]:-}" = "$mt" ] && continue
@@ -2204,7 +2231,7 @@ write_pkg_scripts(){ local cfg="$1" n i j name ex body p dir f h
       case "${EXE[$p]:-}" in
         delta) [ "$ex" = arceus ] && continue; dir="$EXT_ROOT/$p/files/gloop/external/Autoexecute";;
         sdelta) [ "$ex" = arceus ] && continue; dir="$SD_AUTO";;
-        arceus) [ "$ex" = delta ] && continue; dir="$ARX_AUTO";;
+        arceus) [ "$ex" = delta ] && continue; dir=$(arx_auto_of "$p");;
         *) continue;; esac
       [ -n "$dir" ] && { WANT["$name"$'\t'"$dir"]=$h; SRC["$name"$'\t'"$dir"]="$pdir/$name"; }
     done < <(jq -r ".pkg_scripts[$i].pkgs[]? // empty" <<<"$cfg" | grep -xF -f <(printf '%s\n' "${APPS[@]}"))
@@ -2373,6 +2400,10 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   # This maps what is ACTUALLY on the phone so we can recognise other executors and add support for them.
   declare -A EXE=(); exec_map >/dev/null 2>&1 || true
   echo "shared Delta: $SD_DIR  real=$SD_ON  autoexec=$SD_AUTO"
+  echo "Arceus-type folders ($ARX_NAME, $ARX_N):"; paste -d' ' <(arx_dirs) <(arx_autos) | sed 's/^/  /'
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && echo "  $p user=$(user_of "$p") folder=$(arx_auto_of "$p")"; done
+  echo "other /sdcard folders with an autoexec inside (executor candidates):"
+  root "for d in /storage/emulated/0/*/; do find \"\$d\" -maxdepth 1 -type d -iname 'autoexec*' 2>/dev/null | head -1; done" 2>/dev/null | head -20 | sed 's/^/  /'
   root "ls -la '$SD_DIR' '$SD_DIR/Workspace' '$SD_DIR/workspace' '$SD_AUTO' 2>/dev/null | head -60" 2>/dev/null
   echo "shared folders on /sdcard (known executors):"
   local ex p; for ex in 'Arceus X' 'ArceusX' 'Delta' 'Fluxus' 'Hydrogen' 'Codex' 'Cryptic' 'Evon' 'Krnl' 'Trigon' 'Vega' 'Solara' 'Wave' 'Swift' 'Nihon' 'Electron' 'Potassium' 'Delta X'; do
@@ -2392,9 +2423,9 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   done
   echo; echo "===== INVENTORY ====="
   # the inventory reader in the clones: is it installed, what did it last say, which files did it write
-  local d; for d in "$ARX_DIR" "$SD_DIR"; do [ -n "$d" ] || continue
+  local d; while IFS= read -r d; do [ -n "$d" ] || continue
     root "for x in '$d/Autoexecute' '$d/autoexec' '$d/AutoExec' '$d/Workspace' '$d/workspace'; do [ -d \"\$x\" ] && ls -la --time-style=+%m-%d_%H:%M \"\$x\" 2>/dev/null | grep -i 'deng\\|code616' | sed \"s#^#\$x: #\"; done; for f in '$d'/[Ww]orkspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status \${f##*/}: \$(head -c 1000 \"\$f\")\"; done" 2>/dev/null | head -60
-  done
+  done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] || continue
     root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 1000 \"\$f\")\"; done" 2>/dev/null | head -20
   done
