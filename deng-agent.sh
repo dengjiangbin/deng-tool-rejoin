@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.11-3"
-AGENT_LABEL="v0.6.3"
+AGENT_VERSION="2026.12.11-4"
+AGENT_LABEL="v0.6.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -630,19 +630,21 @@ ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/
 SX_FOLDERS='"Arceus X" Fluxus Hydrogen Codex Cryptic Evon Krnl Trigon Vega Solara Wave Swift Nihon Electron Potassium'
 # Per-clone executor folders: some Arceus X builds give EVERY clone its own /sdcard folder (ArceusNodeXClone001,
 # ArceusNodeXClone002, ... each with its own Autoexec + Workspace) instead of one shared folder. Any /sdcard folder
-# named *Clone<number>* holding an Autoexec folder counts. They all work like the shared folder: the heartbeat goes into
+# holding an Autoexec folder counts, also one level deeper: App Cloner clones with "redirect storage" move each clone's
+# /sdcard into /sdcard/<name> (ArceusNodeXClone001), so its Arceus X folder is /sdcard/ArceusNodeXClone001/Arceus X. They all work like the shared folder: the heartbeat goes into
 # every Autoexec, and each clone writes code616_hb_<user>.txt into its own folder, so the user name finds the clone's
 # folder with no guessing. ARX_LIST = every such folder (shared one first), '|' between them ("Arceus X" has a space).
 ARX_LIST=''; ARX_AUTOS=''; ARX_N=0
-SX_RS='for d in $SXF; do D="/storage/emulated/0/$d"; [ -d "$D" ] && { a=$(find "$D" -maxdepth 1 -type d -iname "autoexec*" 2>/dev/null | head -1); printf "S|%s|%s\n" "$D" "${a:-$D/Autoexec}"; break; }; done
-for D in /storage/emulated/0/*[Cc]lone[0-9]*; do [ -d "$D" ] && [ ! -L "$D" ] || continue; a=$(find "$D" -maxdepth 1 -type d -iname "autoexec*" 2>/dev/null | head -1); [ -n "$a" ] && printf "M|%s|%s\n" "$D" "$a"; done'
+SX_RS='S=; for d in $SXF; do D="/storage/emulated/0/$d"; [ -d "$D" ] && { a=$(find "$D" -maxdepth 1 -type d -iname "autoexec*" 2>/dev/null | head -1); printf "S|%s|%s\n" "$D" "${a:-$D/Autoexec}"; S=$D; break; }; done
+for D in /storage/emulated/0/*/; do D=${D%/}; [ -d "$D" ] && [ ! -L "$D" ] || continue; case "${D##*/}" in Android|Delta) continue;; esac; [ "$D" = "$S" ] && continue
+  find "$D" -mindepth 1 -maxdepth 2 -type d -iname "autoexec*" 2>/dev/null | while read -r a; do printf "M|%s|%s\n" "${a%/*}" "$a"; done; done'
 resolve_sx(){ local raw k d a s=0 n
   ARX_DIR='/storage/emulated/0/Arceus X'; ARX_NAME='Arceus X'; ARX_AUTO="$ARX_DIR/Autoexec"; ARX_LIST=''; ARX_AUTOS=''; ARX_N=0
   raw=$(root "SXF='$SX_FOLDERS'; eval \"set -- \$SXF\"; SXF=''; for x in \"\$@\"; do SXF=\"\$SXF\${SXF:+|}\$x\"; done; IFS='|'; $SX_RS" 2>/dev/null)
   while IFS='|' read -r k d a; do [ -n "$d" ] && [ -n "$a" ] || continue
     case "$k" in S) s=1; ARX_DIR=$d; ARX_NAME=${d##*/}; ARX_AUTO=$a;;
       M) if [ $s = 0 ] && [ $ARX_N = 0 ]; then ARX_DIR=$d; ARX_AUTO=$a; n=${d##*/}
-           case "$n" in [Aa]rceus*) ARX_NAME='Arceus X';; *) n=${n%%[Cc]lone*}; ARX_NAME=${n:-Executor};; esac; fi;;
+           case "$n" in [Aa]rceus*) ARX_NAME='Arceus X';; *) n=${n%%[Cc]lone[0-9]*}; ARX_NAME=${n:-Executor};; esac; fi;;
       *) continue;; esac
     ARX_LIST+="${ARX_LIST:+|}$d"; ARX_AUTOS+="$a"$'\n'; ARX_N=$((ARX_N+1))
   done <<< "$raw"; return 0; }
@@ -2403,14 +2405,14 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo "Arceus-type folders ($ARX_NAME, $ARX_N):"; paste -d' ' <(arx_dirs) <(arx_autos) | sed 's/^/  /'
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && echo "  $p user=$(user_of "$p") folder=$(arx_auto_of "$p")"; done
   echo "other /sdcard folders with an autoexec inside (executor candidates):"
-  root "for d in /storage/emulated/0/*/; do find \"\$d\" -maxdepth 1 -type d -iname 'autoexec*' 2>/dev/null | head -1; done" 2>/dev/null | head -20 | sed 's/^/  /'
+  root "for d in /storage/emulated/0/*/; do find \"\$d\" -maxdepth 2 -type d -iname 'autoexec*' 2>/dev/null | head -3; done" 2>/dev/null | head -20 | sed 's/^/  /'
   root "ls -la '$SD_DIR' '$SD_DIR/Workspace' '$SD_DIR/workspace' '$SD_AUTO' 2>/dev/null | head -60" 2>/dev/null
   echo "shared folders on /sdcard (known executors):"
   local ex p; for ex in 'Arceus X' 'ArceusX' 'Delta' 'Fluxus' 'Hydrogen' 'Codex' 'Cryptic' 'Evon' 'Krnl' 'Trigon' 'Vega' 'Solara' 'Wave' 'Swift' 'Nihon' 'Electron' 'Potassium' 'Delta X'; do
     root "test -d '/storage/emulated/0/$ex'" >/dev/null 2>&1 && echo "  [yes] /sdcard/$ex"
   done
   echo "other /sdcard folders that look like an executor (have Autoexec/Workspace):"
-  root "find /storage/emulated/0 -maxdepth 2 -type d \( -iname 'autoexec*' -o -iname 'workspace' -o -iname 'scripts' \) 2>/dev/null | sed 's#/[^/]*\$##' | sort -u | head -20" 2>/dev/null
+  root "find /storage/emulated/0 -maxdepth 3 -type d \( -iname 'autoexec*' -o -iname 'workspace' -o -iname 'scripts' \) 2>/dev/null | sed 's#/[^/]*\$##' | sort -u | head -20" 2>/dev/null
   for p in "${APPS[@]}"; do
     echo "--- $p ---"
     echo "  exec detected by DENG: ${EXE[$p]:-none}"
